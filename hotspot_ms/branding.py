@@ -47,6 +47,7 @@ def get_portal_branding() -> dict[str, str]:
 	customer_support_number = ""
 	enable_maintenance_mode = 0
 	maintenance_message = ""
+	payment_provider = "Snippe"
 
 	configured_brand = _single_value("portal_brand")
 	if configured_brand:
@@ -64,6 +65,9 @@ def get_portal_branding() -> dict[str, str]:
 
 	enable_maintenance_mode = _single_value("enable_maintenance_mode") or 0
 	maintenance_message = _single_value("maintenance_message") or ""
+	configured_provider = (_single_value("payment_provider") or "").strip()
+	if configured_provider in {"Snippe", "PesaPal"}:
+		payment_provider = configured_provider
 
 	return {
 		"portal_brand": brand,
@@ -75,4 +79,5 @@ def get_portal_branding() -> dict[str, str]:
 		"customer_support_tel": _sanitize_phone_for_tel(customer_support_number),
 		"enable_maintenance_mode": enable_maintenance_mode,
 		"maintenance_message": maintenance_message,
+		"payment_provider": payment_provider,
 	}

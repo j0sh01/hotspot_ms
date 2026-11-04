@@ -12,6 +12,8 @@
       "Choose a package": "{{ _('Choose a package') }}",
       "Buy": "{{ _('Buy') }}",
       "Unlimited": "{{ _('Unlimited') }}",
+      "Free": "{{ _('Free') }}",
+      "Get free access": "{{ _('Get free access') }}",
       "No packages available": "{{ _('No packages available.') }}",
       "Failed to load packages": "{{ _('Failed to load packages.') }}",
       "Have a voucher code?": "{{ _('Have a voucher code?') }}",
@@ -39,6 +41,8 @@
       "Could not claim free access.": "{{ _('Could not claim free access.') }}",
       "Something went wrong. Please try again.": "{{ _('Something went wrong. Please try again.') }}",
       "Pay": "{{ _('Pay') }}",
+      "You will be redirected to the PesaPal payment page to complete your payment.": "{{ _('You will be redirected to the PesaPal payment page to complete your payment.') }}",
+      "Redirecting to the payment page...": "{{ _('Redirecting to the payment page...') }}",
       "Pay with mobile money": "{{ _('Pay with mobile money') }}",
       "Confirm": "{{ _('Confirm') }}",
       "Cancel": "{{ _('Cancel') }}",
@@ -64,7 +68,15 @@
       "Learn more": "{{ _('Learn more') }}",
       "Get free access": "{{ _('Get free access') }}",
       "Access granted": "{{ _('Access granted') }}",
-      "Setting up your free access...": "{{ _('Setting up your free access...') }}"
+      "Setting up your free access...": "{{ _('Setting up your free access...') }}",
+      "Waiting for payment confirmation on your phone...": "{{ _('Waiting for payment confirmation on your phone...') }}",
+      "Open secure payment page": "{{ _('Open secure payment page') }}",
+      "Payment request sent. Approve it on your phone; this page will update automatically.": "{{ _('Payment request sent. Approve it on your phone; this page will update automatically.') }}",
+      "Transferring session...": "{{ _('Transferring session...') }}",
+      "Could not transfer session.": "{{ _('Could not transfer session.') }}",
+      "Watch the final sponsor ad before starting another free session.": "{{ _('Watch the final sponsor ad before starting another free session.') }}",
+      "Payment is taking longer than expected. Open the secure payment page to finish, or wait a moment and try again.": "{{ _('Payment is taking longer than expected. Open the secure payment page to finish, or wait a moment and try again.') }}",
+      "Preparing secure payment...": "{{ _('Preparing secure payment...') }}"
     };
     function __(text, args) {
       args = args || [];
@@ -153,12 +165,21 @@
             <span class="prefix">+255</span>
             <input id="buy-phone" class="input" type="tel" inputmode="numeric" placeholder="7XXXXXXXX" autocomplete="tel" />
           </div>
-          <p class="small muted">{{ _("You will get a USSD prompt to approve the payment.") }}</p>
+          <p class="small muted">
+            {% if payment_provider == "PesaPal" %}
+              {{ _("You will be redirected to the PesaPal payment page to complete your payment.") }}
+            {% else %}
+              {{ _("You will get a USSD prompt to approve the payment.") }}
+            {% endif %}
+          </p>
         </div>
         <div id="buy-feedback" class="notice hidden">
           <span id="buy-feedback-icon" aria-hidden="true"></span>
           <p id="buy-feedback-text"></p>
         </div>
+        <p id="buy-checkout-wrap" class="small hidden">
+          <a id="buy-checkout-link" href="#" target="_blank" rel="noopener">{{ _("Open secure payment page") }}</a>
+        </p>
       </div>
       <div class="modal-foot">
         <button id="buy-cancel" type="button" class="btn">{{ _("Cancel") }}</button>
@@ -166,29 +187,6 @@
       </div>
     </div>
   </div>
-
-  {# ------------------------------------------------------------- pay at kiosk #}
-  {% if not enable_maintenance_mode %}
-    <div id="lipa-floating-wrapper" class="hidden" style="position:fixed;left:0;right:0;bottom:0;padding:0.75rem 1rem 1.25rem;background:linear-gradient(transparent,var(--bg) 30%);">
-      <div class="wrap" style="padding:0;">
-        <button id="btn-open-lipa" type="button" class="btn btn-block">{{ _("Pay at a kiosk") }}</button>
-      </div>
-    </div>
-
-    <div id="lipa-modal" class="modal hidden">
-      <div class="modal-card">
-        <div class="modal-head">
-          <h2 class="plan-name">{{ _("Pay at a kiosk") }}</h2>
-          <button id="btn-close-lipa" type="button" class="close-x" aria-label="{{ _('Close') }}">&times;</button>
-        </div>
-        <div class="modal-body">
-          <img src="/assets/hotspot_ms/images/lipa-namba-qr.jpg" alt="{{ _('Scan to pay') }}"
-               loading="lazy" style="display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:6px;" />
-          <p class="small muted center" style="margin-top:0.75rem;">{{ _("Scan the code to pay, then enter the voucher code you receive.") }}</p>
-        </div>
-      </div>
-    </div>
-  {% endif %}
 
   {# ----------------------------------------------------------------- ad wall #}
   <div id="ad-modal" class="adwall hidden">
@@ -216,6 +214,8 @@
     (function () {
       "use strict";
 
+      var paymentProvider = ("{{ (payment_provider or 'Snippe') | e }}" === "PesaPal") ? "pesapal" : "snippe";
+      var pesapalIdempotencyKey = null;
       var packageList = document.getElementById("package-list");
       var voucherInput = document.getElementById("voucher-code");
       var form = document.getElementById("voucher-form");
@@ -234,8 +234,27 @@
       var buyFeedback = document.getElementById("buy-feedback");
       var buyFeedbackText = document.getElementById("buy-feedback-text");
       var buyFeedbackIcon = document.getElementById("buy-feedback-icon");
+      var buyCheckoutWrap = document.getElementById("buy-checkout-wrap");
+      var buyCheckoutLink = document.getElementById("buy-checkout-link");
       var serverCaptive = window.HOTSPOT_CAPTIVE || {};
       var selectedPlan = null;
+
+      // A browser-held identity survives MAC randomisation and is sent with
+      // every free/transfer call so one device cannot accidentally stack
+      // sessions under two different MAC addresses.
+      function getDeviceToken() {
+        try {
+          var key = "hs_device_token";
+          var existing = window.localStorage.getItem(key);
+          if (existing) return existing;
+          var token = "dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+          window.localStorage.setItem(key, token);
+          return token;
+        } catch (e) {
+          return "";
+        }
+      }
+      var deviceToken = getDeviceToken();
 
       function getQueryParam(key) {
         var vars = window.location.search.substring(1).split("&");
@@ -333,6 +352,13 @@
 
       function hideBuyFeedback() {
         if (buyFeedback) buyFeedback.classList.add("hidden");
+        if (buyCheckoutWrap) buyCheckoutWrap.classList.add("hidden");
+      }
+
+      function showCheckoutFallback(url) {
+        if (!url || !buyCheckoutWrap || !buyCheckoutLink) return;
+        buyCheckoutLink.href = url;
+        buyCheckoutWrap.classList.remove("hidden");
       }
 
       function showFreeFeedback(type, text) {
@@ -423,17 +449,22 @@
           meta.push("~" + Math.max(1, Math.round(plan.download_kbps / 1000)) + " Mbps");
         }
 
+        var isFree = Number(plan.is_free) === 1;
+        var priceLabel = isFree ? __("Free") : monoMoney(plan);
+        var actionLabel = isFree ? __("Get free access") : __("Buy");
+        var actionClass = isFree ? "free-plan-btn" : "buy-plan-btn";
+
         return '<div class="plan">' +
           '<div class="plan-main">' +
             '<div class="plan-name">' + escapeHtml(plan.plan_name) + "</div>" +
             '<div class="plan-meta">' + escapeHtml(meta.join(" · ")) + "</div>" +
           "</div>" +
           '<div class="plan-price">' +
-            '<span class="amount">' + escapeHtml(monoMoney(plan)) + "</span>" +
-            '<button type="button" class="btn btn-primary btn-sm buy-plan-btn"' +
+            '<span class="amount">' + escapeHtml(priceLabel) + "</span>" +
+            '<button type="button" class="btn btn-primary btn-sm ' + actionClass + '"' +
               ' data-plan="' + escapeHtml(plan.name) + '"' +
               ' data-plan-name="' + escapeHtml(plan.plan_name) + '"' +
-              ' data-price="' + escapeHtml(plan.price || 0) + '">' + __("Buy") + "</button>" +
+              ' data-price="' + escapeHtml(plan.price || 0) + '">' + actionLabel + "</button>" +
           "</div>" +
         "</div>";
       }
@@ -450,29 +481,33 @@
 
             var freePlan = null;
             var paidPlans = [];
+            var freePlans = [];
             for (var i = 0; i < items.length; i++) {
               if (Number(items[i].is_free) === 1) {
                 // Prefer the free plan that needs no ad, matching the server.
                 if (!freePlan || Number(items[i].requires_ad_view) === 0) freePlan = items[i];
+                freePlans.push(items[i]);
               } else {
                 paidPlans.push(items[i]);
               }
             }
 
-            if (freePlan && captive.clientmac) {
+            if (freePlan && (captive.clientmac || deviceToken)) {
               var freeBanner = document.getElementById("free-banner");
               var freeDesc = document.getElementById("free-plan-desc");
               if (freeDesc && freePlan.description) freeDesc.textContent = freePlan.description;
               if (freeBanner) freeBanner.classList.remove("hidden");
             }
 
-            if (!paidPlans.length) {
+            if (!paidPlans.length && !freePlans.length) {
               packageList.innerHTML = '<div class="empty">' + __("No packages available") + "</div>";
               return;
             }
 
+            // Every enabled plan appears here, free and paid alike.
             var html = "";
             for (var j = 0; j < paidPlans.length; j++) html += planRow(paidPlans[j]);
+            for (var k = 0; k < freePlans.length; k++) html += planRow(freePlans[k]);
             packageList.innerHTML = html;
           })
           .catch(function () {
@@ -505,6 +540,7 @@
         selectedPlan = null;
         buyModal.classList.add("hidden");
         buyPhone.value = "";
+        pesapalIdempotencyKey = null;
         hideBuyFeedback();
         buyConfirm.disabled = false;
         buyConfirm.textContent = __("Confirm");
@@ -551,6 +587,29 @@
         };
       }
 
+      function pollPesapalPayment(paymentRef, checksRemaining, checkoutUrl) {
+        if (checksRemaining <= 0) {
+          return Promise.resolve({ ok: false, pending: true, checkout_url: checkoutUrl });
+        }
+        return callApi("hotspot_ms.api.pesapal.check_pesapal_payment", { payment_ref: paymentRef })
+          .then(function (res) {
+            var status = (res.status || "Pending").trim();
+            if (status === "Successful") return { ok: true, status: status, payment_ref: paymentRef };
+            if (status === "Failed" || status === "Cancelled") {
+              return {
+                ok: false,
+                status: status,
+                message: __("Payment is {0}", [status === "Failed" ? __("failed") : __("cancelled")])
+              };
+            }
+            return new Promise(function (resolve) {
+              setTimeout(function () {
+                pollPesapalPayment(paymentRef, checksRemaining - 1, res.checkout_url || checkoutUrl).then(resolve);
+              }, 6000);
+            });
+          });
+      }
+
       function confirmBuyFlow() {
         if (!selectedPlan || !selectedPlan.plan) {
           showBuyFeedback("err", __("No package selected."));
@@ -564,6 +623,81 @@
         }
 
         buyConfirm.disabled = true;
+
+        if (paymentProvider === "pesapal") {
+          if (!pesapalIdempotencyKey) {
+            pesapalIdempotencyKey = "pesa-" + Date.now() + "-" + Math.random().toString(16).slice(2, 10);
+          }
+          buyConfirm.textContent = __("Sending...");
+          showBuyFeedback("info", __("Preparing secure payment..."));
+
+          callApi("hotspot_ms.api.pesapal.create_pesapal_payment", {
+            plan: selectedPlan.plan,
+            phone_number: normalizedPhone,
+            idempotency_key: pesapalIdempotencyKey,
+            metadata_json: JSON.stringify({
+              mac_address: captive.clientmac || "",
+              ip_address: captive.clientip || "",
+              nas_device: nasIdentifier(),
+              device_token: deviceToken || "",
+              tok: captive.tok || "",
+              redir: captive.redir || "",
+              authaction: captive.authaction || "",
+              fas: captive.fas || "",
+              gatewayaddress: captive.gatewayaddress || "",
+              gatewayport: captive.gatewayport || "",
+              authdir: captive.authdir || "",
+              hid: captive.hid || ""
+            })
+          })
+            .then(function (created) {
+              if (!created.ok || !created.payment_ref) {
+                showBuyFeedback("err", created.message || __("Could not initiate payment."));
+                buyConfirm.disabled = false;
+                buyConfirm.textContent = __("Confirm");
+                return;
+              }
+
+              // Keep the portal open and confirm in the background. PesaPal
+              // still needs the payer to finish on its hosted checkout, so the
+              // link is offered instead of navigating away automatically.
+              showCheckoutFallback(created.redirect_url || "");
+              showBuyFeedback("info", __("Payment request sent. Approve it on your phone; this page will update automatically."));
+
+              return pollPesapalPayment(created.payment_ref, 60, created.redirect_url || "").then(function (waited) {
+                if (!waited.ok) {
+                  if (waited.pending) {
+                    showBuyFeedback("info", __("Payment is taking longer than expected. Open the secure payment page to finish, or wait a moment and try again."));
+                  } else {
+                    showBuyFeedback("err", waited.message || __("Payment is {0}", [__("failed")]));
+                  }
+                  buyConfirm.disabled = false;
+                  buyConfirm.textContent = __("Confirm");
+                  return;
+                }
+
+                showBuyFeedback("ok", __("Payment confirmed. Granting internet access..."));
+                return callApi("hotspot_ms.api.portal.activate_paid_access",
+                  merge({ payment_ref: created.payment_ref, device_token: deviceToken }, openndsParams())
+                ).then(function (access) {
+                  if (!access.ok || !access.redirect_url) {
+                    showBuyFeedback("err", access.message || __("Paid, but could not grant access."));
+                    buyConfirm.disabled = false;
+                    buyConfirm.textContent = __("Confirm");
+                    return;
+                  }
+                  window.location.href = access.redirect_url;
+                });
+              });
+            })
+            .catch(function () {
+              showBuyFeedback("err", __("Something went wrong. Please try again."));
+              buyConfirm.disabled = false;
+              buyConfirm.textContent = __("Confirm");
+            });
+          return;
+        }
+
         buyConfirm.textContent = __("Sending...");
         showBuyFeedback("info", __("Initiating USSD push..."));
 
@@ -575,6 +709,7 @@
             mac_address: captive.clientmac || "",
             ip_address: captive.clientip || "",
             nas_device: nasIdentifier(),
+            device_token: deviceToken || "",
             tok: captive.tok || "",
             redir: captive.redir || "",
             authaction: captive.authaction || "",
@@ -604,7 +739,7 @@
 
               showBuyFeedback("ok", __("Payment confirmed. Granting internet access..."));
               return callApi("hotspot_ms.api.portal.activate_paid_access",
-                merge({ payment_ref: created.payment_ref }, openndsParams())
+                merge({ payment_ref: created.payment_ref, device_token: deviceToken }, openndsParams())
               ).then(function (access) {
                 if (!access.ok || !access.redirect_url) {
                   showBuyFeedback("err", access.message || __("Paid, but could not grant access."));
@@ -710,11 +845,16 @@
       if (packageList) {
         packageList.addEventListener("click", function (event) {
           var node = event.target;
-          while (node && node !== packageList && !(node.className || "").match(/buy-plan-btn/)) {
+          while (node && node !== packageList && !((node.className || "").match(/(buy-plan-btn|free-plan-btn)/))) {
             node = node.parentNode;
           }
           if (!node || node === packageList) return;
 
+          var isFree = (node.className || "").indexOf("free-plan-btn") !== -1;
+          if (isFree) {
+            claimFreeAccess((node.getAttribute("data-plan") || "").trim(), node);
+            return;
+          }
           openBuyModal({
             plan: (node.getAttribute("data-plan") || "").trim(),
             plan_name: (node.getAttribute("data-plan-name") || "").trim(),
@@ -735,12 +875,15 @@
       loadPackages();
 
       // A paid-but-unactivated voucher from a previous attempt (user closed the browser).
-      if (captive.clientmac) {
-        callApi("hotspot_ms.api.portal.check_pending_paid_voucher", { mac_address: captive.clientmac })
+      if (captive.clientmac || deviceToken) {
+        callApi("hotspot_ms.api.portal.check_pending_paid_voucher", {
+          mac_address: captive.clientmac,
+          device_token: deviceToken
+        })
           .then(function (pending) {
             if (!pending.found || !pending.payment_ref) return;
             return callApi("hotspot_ms.api.portal.activate_paid_access",
-              merge({ payment_ref: pending.payment_ref }, openndsParams())
+              merge({ payment_ref: pending.payment_ref, device_token: deviceToken }, openndsParams())
             ).then(function (access) {
               if (access.ok && access.redirect_url) window.location.href = access.redirect_url;
             });
@@ -750,13 +893,117 @@
 
       // ------------------------------------------------------------ free trial
       var btnClaimFree = document.getElementById("btn-claim-free");
+      var activeClaimBtn = null;
+      var lastFreePlan = "";
+      var stagePlacement = {
+        start: "Pre-connect",
+        mid: "Mid-session",
+        end: "End-of-session"
+      };
 
       function resetFreeButton() {
-        btnClaimFree.disabled = false;
-        btnClaimFree.textContent = __("Get free access");
+        var btn = activeClaimBtn || btnClaimFree;
+        if (!btn) return;
+        btn.disabled = false;
+        btn.textContent = __("Get free access");
       }
 
-      function showAdWall(ad) {
+      function fetchGateAd(stage, sessionId) {
+        return callApi("hotspot_ms.api.portal.get_random_active_ad", {
+          mac_address: captive.clientmac,
+          device_token: deviceToken,
+          session_id: sessionId || "",
+          placement: stagePlacement[stage] || stagePlacement.start
+        });
+      }
+
+      function showStageAd(stage, voucherCode, sessionId) {
+        return fetchGateAd(stage, sessionId).then(function (adRes) {
+          if (!adRes.ok) {
+            showFreeFeedback("err", adRes.message || __("Something went wrong. Please try again."));
+            resetFreeButton();
+            return;
+          }
+          showAdWall(adRes.ad, stage, voucherCode, sessionId);
+        });
+      }
+
+      // Re-enter the openNDS logon flow so the router authorizes this device.
+      function finishFreeConnection(result) {
+        resetFreeButton();
+        var voucherCode = result.voucher_code || (result.voucher && result.voucher.code) || "";
+        if (!result.session_id || !voucherCode) {
+          var grantBtn = activeClaimBtn || btnClaimFree;
+          if (grantBtn) grantBtn.textContent = __("Access granted");
+          return Promise.resolve(false);
+        }
+        return callApi("hotspot_ms.api.portal.build_opennds_redirect",
+          merge({ session_id: result.session_id, voucher_code: voucherCode }, openndsParams())
+        ).then(function (redirectResult) {
+          if (redirectResult.ok && redirectResult.redirect_url) {
+            window.location.href = redirectResult.redirect_url;
+            return true;
+          }
+          var grantBtn = activeClaimBtn || btnClaimFree;
+          if (grantBtn) grantBtn.textContent = __("Access granted");
+          return false;
+        });
+      }
+
+      function claimFreeAccess(planName, triggerBtn) {
+        activeClaimBtn = triggerBtn || btnClaimFree;
+        var btn = activeClaimBtn;
+        if (!captive.clientmac && !deviceToken) {
+          showFreeFeedback("err", __("Cannot detect your device. Please connect via the hotspot WiFi."));
+          return;
+        }
+        if (planName) lastFreePlan = planName;
+
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span>';
+        showFreeFeedback("info", __("Setting up your free access..."));
+
+        var claimParams = merge({
+          mac_address: captive.clientmac,
+          ip_address: captive.clientip,
+          nas_device: nasIdentifier(),
+          device_token: deviceToken
+        }, openndsParams());
+        if (planName) claimParams.plan = planName;
+
+        callApi("hotspot_ms.api.portal.claim_free_voucher", claimParams)
+          .then(function (claimRes) {
+            // The previous free session still owes its exit ad.
+            if (!claimRes.ok && claimRes.code === "END_GATE_REQUIRED") {
+              showFreeFeedback("info", __(claimRes.message) || __("Watch the final sponsor ad before starting another free session."));
+              return showStageAd("end", claimRes.voucher_code, claimRes.session_id);
+            }
+
+            if (!claimRes.ok) {
+              showFreeFeedback("err", __(claimRes.message) || __("Could not claim free access."));
+              resetFreeButton();
+              return;
+            }
+
+            if (Number(claimRes.requires_ad_view) === 1) {
+              return showStageAd("start", claimRes.voucher_code, claimRes.session_id);
+            }
+
+            showFreeFeedback("ok", claimRes.message || __("Free access granted!"));
+            if (claimRes.redirect_url) {
+              window.location.href = claimRes.redirect_url;
+              return;
+            }
+            return finishFreeConnection(claimRes);
+          })
+          .catch(function () {
+            showFreeFeedback("err", __("Something went wrong. Please try again."));
+            resetFreeButton();
+          });
+      }
+
+      function showAdWall(ad, stage, voucherCode, sessionId) {
+        stage = stage || "start";
         var adModal = document.getElementById("ad-modal");
         var adTitle = document.getElementById("ad-title");
         var adTimer = document.getElementById("ad-timer");
@@ -806,6 +1053,10 @@
           duration = 8;
         }
 
+        if (ad.min_watch_seconds && ad.ad_type === "Video") {
+          duration = Math.min(duration, Number(ad.min_watch_seconds));
+        }
+
         adModal.classList.remove("hidden");
 
         function tick() {
@@ -817,7 +1068,7 @@
             adTimer.textContent = __("Completed");
             adTimer.classList.add("badge-ok");
             adConnect.disabled = false;
-            adConnect.textContent = __("Unlock internet");
+            adConnect.textContent = stage === "end" ? __("Continue") : __("Unlock internet");
           }
         }
         tick();
@@ -825,30 +1076,32 @@
         adConnect.onclick = function () {
           adConnect.disabled = true;
           adConnect.innerHTML = '<span class="spinner"></span>';
-          callApi("hotspot_ms.api.portal.log_ad_view_and_claim_slice", {
+          callApi("hotspot_ms.api.portal.complete_ad_gate", {
+            stage: stage,
             mac_address: captive.clientmac,
-            ad_id: ad.name,
             ip_address: captive.clientip,
-            nas_device: nasIdentifier()
+            nas_device: nasIdentifier(),
+            device_token: deviceToken,
+            ad_id: ad.name,
+            voucher_code: voucherCode || "",
+            session_id: sessionId || ""
           })
-            .then(function (claimed) {
-              if (!claimed.ok) {
-                showFreeFeedback("err", __(claimed.message) || __("Could not claim free access."));
+            .then(function (done) {
+              if (!done.ok) {
+                showFreeFeedback("err", __(done.message) || __("Could not claim free access."));
                 adModal.classList.add("hidden");
                 resetFreeButton();
                 return;
               }
-              showFreeFeedback("ok", __(claimed.message) || __("Free access granted!"));
-              return callApi("hotspot_ms.api.portal.build_opennds_redirect",
-                merge({ session_id: claimed.session_id, voucher_code: claimed.voucher_code }, openndsParams())
-              ).then(function (redirectResult) {
-                adModal.classList.add("hidden");
-                if (redirectResult.ok && redirectResult.redirect_url) {
-                  window.location.href = redirectResult.redirect_url;
-                } else {
-                  btnClaimFree.textContent = __("Access granted");
-                }
-              });
+
+              adModal.classList.add("hidden");
+              showFreeFeedback("ok", __(done.message) || __("Free access granted!"));
+
+              if (stage === "end") {
+                window.setTimeout(function () { window.location.reload(); }, 900);
+                return;
+              }
+              return finishFreeConnection(done);
             })
             .catch(function () {
               showFreeFeedback("err", __("Something went wrong. Please try again."));
@@ -858,83 +1111,54 @@
         };
       }
 
+      function recoverPendingFreeGate() {
+        if (!captive.clientmac && !deviceToken) return;
+        callApi("hotspot_ms.api.portal.get_pending_free_gate", {
+          mac_address: captive.clientmac,
+          device_token: deviceToken
+        })
+          .then(function (pending) {
+            if (!pending.ok || !pending.pending) return;
+            var stage = pending.gate_stage || "start";
+            showFreeFeedback("info", stage === "end"
+              ? __("Watch the final sponsor ad before starting another free session.")
+              : __("Watch a short sponsor ad to continue."));
+            return showStageAd(stage, pending.voucher_code, pending.session_id);
+          })
+          .catch(function () {});
+      }
+
+      function redeemTransferToken(token) {
+        showFreeFeedback("info", __("Transferring session..."));
+        callApi("hotspot_ms.api.portal.redeem_session_transfer",
+          merge({ token: token, device_token: deviceToken }, openndsParams())
+        )
+          .then(function (res) {
+            if (!res.ok) {
+              showFreeFeedback("err", __(res.message) || __("Could not transfer session."));
+              return;
+            }
+            showFreeFeedback("ok", __(res.message) || __("Session transferred."));
+            return finishFreeConnection(res);
+          })
+          .catch(function () {
+            showFreeFeedback("err", __("Could not transfer session."));
+          });
+      }
+
       if (btnClaimFree) {
         btnClaimFree.addEventListener("click", function () {
-          if (!captive.clientmac) {
-            showFreeFeedback("err", __("Cannot detect your device. Please connect via the hotspot WiFi."));
-            return;
-          }
-
-          btnClaimFree.disabled = true;
-          btnClaimFree.innerHTML = '<span class="spinner"></span>';
-          showFreeFeedback("info", __("Setting up your free access..."));
-
-          callApi("hotspot_ms.api.portal.claim_free_voucher", merge({
-            mac_address: captive.clientmac,
-            ip_address: captive.clientip,
-            nas_device: nasIdentifier()
-          }, openndsParams()))
-            .then(function (claimRes) {
-              if (!claimRes.ok) {
-                showFreeFeedback("err", __(claimRes.message) || __("Could not claim free access."));
-                resetFreeButton();
-                return;
-              }
-
-              if (Number(claimRes.requires_ad_view) === 1) {
-                return callApi("hotspot_ms.api.portal.get_random_active_ad", { mac_address: captive.clientmac })
-                  .then(function (adRes) {
-                    if (!adRes.ok) {
-                      showFreeFeedback("err", adRes.message || __("Something went wrong. Please try again."));
-                      resetFreeButton();
-                      return;
-                    }
-                    showAdWall(adRes.ad);
-                  });
-              }
-
-              showFreeFeedback("ok", claimRes.message || __("Free access granted!"));
-              if (claimRes.redirect_url) {
-                window.location.href = claimRes.redirect_url;
-              } else {
-                btnClaimFree.textContent = __("Access granted");
-              }
-            })
-            .catch(function () {
-              showFreeFeedback("err", __("Something went wrong. Please try again."));
-              resetFreeButton();
-            });
+          claimFreeAccess(null);
         });
       }
 
-      // ----------------------------------------------------------- pay at kiosk
-      var btnLipa = document.getElementById("btn-open-lipa");
-      var btnCloseLipa = document.getElementById("btn-close-lipa");
-      var lipaModal = document.getElementById("lipa-modal");
-      var lipaWrapper = document.getElementById("lipa-floating-wrapper");
-
-      if (btnLipa && btnCloseLipa && lipaModal) {
-        btnLipa.addEventListener("click", function () { lipaModal.classList.remove("hidden"); });
-        btnCloseLipa.addEventListener("click", function () { lipaModal.classList.add("hidden"); });
-        lipaModal.addEventListener("click", function (event) {
-          if (event.target === lipaModal) lipaModal.classList.add("hidden");
-        });
+      var transferToken = getQueryParam("transfer_token");
+      if (transferToken) {
+        redeemTransferToken(transferToken);
+      } else {
+        recoverPendingFreeGate();
       }
 
-      if (lipaWrapper) {
-        lipaWrapper.classList.remove("hidden");
-        // Keep the kiosk button out of the way of the on-screen keyboard.
-        var initialHeight = window.innerHeight;
-        window.addEventListener("resize", function () {
-          var tag = document.activeElement && document.activeElement.tagName;
-          var typing = tag === "INPUT" || tag === "TEXTAREA";
-          if (window.innerHeight < initialHeight * 0.75 || typing) {
-            lipaWrapper.classList.add("hidden");
-          } else {
-            lipaWrapper.classList.remove("hidden");
-          }
-        });
-      }
     })();
   </script>
 </body>

@@ -4,14 +4,15 @@ import base64
 import hashlib
 import hmac
 import math
+import random
 import secrets
 import string
 import subprocess
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from typing import Any
 
 import frappe
-from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime
+from frappe.utils import add_to_date, cint, flt, get_datetime, get_url, now_datetime
 
 from hotspot_ms.defaults import ensure_default_hotspot_plans
 
@@ -59,6 +60,87 @@ def _validity_minutes(row: dict[str, Any]) -> int:
     unit = (row.get("validity_unit") or "Days").strip().lower().rstrip("s")
     value = cint(row.get("validity_value")) or 1
     return max(1, value * _VALIDITY_MINUTES.get(unit, 1440))
+
+
+def _get_today_free_voucher(
+    mac_address: str,
+    device_token: str | None = None,
+    fields: list[str] | None = None,
+):
+    """Today's complimentary voucher for a device, across all enabled free plans.
+
+    The device is matched by MAC or, when the portal supplies a browser
+    identity token, by that token as well (phones rotate MACs freely).
+    """
+    device_token = _normalize_token(device_token)
+    if not mac_address and not device_token:
+        return None
+
+    free_plan_names = [
+        row.name
+        for row in frappe.get_all(
+            "Hotspot Plan", filters={"enabled": 1, "is_free": 1}, fields=["name"], ignore_permissions=True
+        )
+    ]
+    if not free_plan_names:
+        return None
+
+    today_start = now_datetime().replace(hour=0, minute=0, second=0, microsecond=0)
+    wanted = list(fields or ["name"])
+    filters: dict[str, Any] = {
+        "plan": ["in", free_plan_names],
+        "generated_on": (">=", today_start),
+    }
+    or_filters: list[list[str]] | None = None
+    if mac_address and device_token:
+        or_filters = [
+            ["device_mac", "=", mac_address],
+            ["device_token", "=", device_token],
+        ]
+    elif device_token:
+        filters["device_token"] = device_token
+    else:
+        filters["device_mac"] = mac_address
+
+    rows = frappe.get_all(
+        "Hotspot Voucher",
+        filters=filters,
+        or_filters=or_filters,
+        fields=wanted,
+        order_by="generated_on desc",
+        limit=1,
+        ignore_permissions=True,
+    )
+    return rows[0] if rows else None
+
+
+def _get_free_plan_usage(
+    mac_address: str,
+    extra_plan_fields: list[str] | None = None,
+    device_token: str | None = None,
+):
+    """(plan_row, voucher_row) describing the free tier this MAC is on today.
+
+    Prefers the plan of an existing today-voucher (per-plan behavior: slices,
+    validity and ad rules all follow what the device actually claimed), falling
+    back to the deterministic default free plan.
+    """
+    wanted = ["name"]
+    for extra in extra_plan_fields or []:
+        if extra not in wanted:
+            wanted.append(extra)
+
+    voucher = _get_today_free_voucher(
+        mac_address,
+        device_token=device_token,
+        fields=["name", "plan", "ad_slices_used", "status", "device_token"],
+    )
+    if voucher and voucher.plan:
+        plan = frappe.get_value("Hotspot Plan", voucher.plan, wanted, as_dict=True)
+        if plan and cint(plan.enabled if "enabled" in wanted else 1):
+            return plan, voucher
+
+    return _get_active_free_plan(wanted), None
 
 
 def _get_active_free_plan(fields: list[str] | None = None):
@@ -116,6 +198,20 @@ def _compute_expiry(activated_on, plan_doc):
     return add_to_date(activated_on, days=validity_value)
 
 
+def _prepare_free_slice(voucher, plan_doc):
+    """Start a fresh free slice on an existing daily voucher."""
+    now = now_datetime()
+    expiry = _compute_expiry(now, plan_doc)
+    voucher.ad_slices_used = cint(voucher.ad_slices_used) + 1
+    voucher.current_slice_expires_on = expiry
+    voucher.expires_on = expiry
+    if not voucher.activated_on:
+        voucher.activated_on = now
+    voucher.status = "Active"
+    voucher.save(ignore_permissions=True)
+    return expiry
+
+
 def _remaining_session_minutes(expires_on) -> int:
     if not expires_on:
         return 0
@@ -141,6 +237,12 @@ def _normalize_mac(mac_address: str | None) -> str:
 
 def _normalize_ip(ip_address: str | None) -> str:
     return (ip_address or "").strip()
+
+
+def _normalize_token(device_token: str | None) -> str:
+    """Browser-held identity token; the secondary device identifier that
+    survives MAC randomization on modern phones."""
+    return (device_token or "").strip()[:128]
 
 
 def _normalize_host_port(value: str | None) -> str:
@@ -432,6 +534,309 @@ def _validate_device_reuse(
     return None
 
 
+AD_PLACEMENT_PRE = "Pre-connect"
+AD_PLACEMENT_MID = "Mid-session"
+AD_PLACEMENT_END = "End-of-session"
+
+GATE_STAGE_START = "start"
+GATE_STAGE_MID = "mid"
+GATE_STAGE_END = "end"
+
+GATE_STATE_ACTIVE = "Active"
+GATE_STATE_MID = "Mid Pending"
+GATE_STATE_END = "End Pending"
+GATE_STATE_COMPLETE = "Complete"
+
+_PRIORITY_WEIGHTS = {"high": 4.0, "normal": 2.0, "low": 1.0}
+
+
+def _device_open_sessions(
+    mac_address: str | None,
+    device_token: str | None = None,
+    fields: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Open sessions belonging to a device, matched by MAC or browser token."""
+    mac = _normalize_mac(mac_address)
+    token = _normalize_token(device_token)
+    or_filters = []
+    if mac:
+        or_filters.append(["mac_address", "=", mac])
+    if token:
+        or_filters.append(["device_token", "=", token])
+    if not or_filters:
+        return []
+
+    return frappe.get_all(
+        "Hotspot Session",
+        filters={"session_status": "Open"},
+        or_filters=or_filters,
+        fields=fields
+        or [
+            "name",
+            "session_id",
+            "voucher",
+            "session_status",
+            "mac_address",
+            "ip_address",
+            "device_token",
+            "gate_state",
+            "mid_ad_seen",
+            "mid_gate_due",
+            "end_ad_seen",
+            "end_gate_due",
+        ],
+        order_by="start_time desc",
+        ignore_permissions=True,
+    )
+
+
+def _latest_session_for_voucher(
+    voucher_name: str,
+    statuses: list[str] | None = None,
+    fields: list[str] | None = None,
+) -> dict[str, Any] | None:
+    if not voucher_name:
+        return None
+    filters: dict[str, Any] = {"voucher": voucher_name}
+    if statuses:
+        filters["session_status"] = ["in", statuses]
+    rows = frappe.get_all(
+        "Hotspot Session",
+        filters=filters,
+        fields=fields
+        or [
+            "name",
+            "session_id",
+            "voucher",
+            "session_status",
+            "mac_address",
+            "device_token",
+            "gate_state",
+            "start_ad_seen",
+            "mid_ad_seen",
+            "end_ad_seen",
+            "mid_gate_due",
+            "end_gate_due",
+            "start_time",
+            "stop_time",
+        ],
+        order_by="start_time desc",
+        limit=1,
+        ignore_permissions=True,
+    )
+    return rows[0] if rows else None
+
+
+def _session_pending_gate(session: dict[str, Any] | None) -> str | None:
+    """Return ``mid``/``end`` when the session is currently behind an ad gate."""
+    if not session:
+        return None
+
+    if (session.get("gate_state") or "") == GATE_STATE_MID:
+        return GATE_STAGE_MID
+
+    if (session.get("gate_state") or "") == GATE_STATE_END:
+        return GATE_STAGE_END
+
+    mid_due = session.get("mid_gate_due")
+    if (
+        session.get("session_status") == "Open"
+        and mid_due
+        and not cint(session.get("mid_ad_seen"))
+        and get_datetime(mid_due) <= now_datetime()
+    ):
+        return GATE_STAGE_MID
+
+    return None
+
+
+def _mid_gate_due(start_time, expires_on, percent: int):
+    start = get_datetime(start_time)
+    end = get_datetime(expires_on)
+    total_seconds = max((end - start).total_seconds(), 60)
+    pct = min(max(cint(percent) or 50, 1), 99)
+    return add_to_date(start, seconds=int(total_seconds * pct / 100))
+
+
+def _queue_gate_deauth(session, reason: str) -> None:
+    """Ask the router to disconnect a client for a gate without closing its session.
+
+    ``request_session_deauth`` is for final disconnects: it terminates the
+    session and consumes the voucher. A gate is temporary, so only the
+    router-facing marker is written here and the session stays Open.
+    """
+    if not (session.mac_address or session.ip_address):
+        return
+    marker = f"{DEAUTH_PENDING_PREFIX}{reason}"
+    current = (session.terminate_cause or "").strip()
+    if current.startswith(DEAUTH_PENDING_PREFIX):
+        return
+    session.terminate_cause = marker
+
+
+def _clear_gate_deauth(session) -> None:
+    current = (session.terminate_cause or "").strip()
+    if current.startswith(DEAUTH_PENDING_PREFIX):
+        base = current[len(DEAUTH_PENDING_PREFIX) :].strip() or "Ad gate cleared"
+        session.terminate_cause = f"{base} (cleared)"
+
+
+def _ad_priority_weight(ad: dict[str, Any]) -> float:
+    return _PRIORITY_WEIGHTS.get((ad.get("priority") or "Normal").strip().lower(), 2.0)
+
+
+def _ad_matches_placement(ad: dict[str, Any], placement: str) -> bool:
+    value = (ad.get("ad_placements") or "All").strip().lower()
+    if not value or value == "all":
+        return True
+    return value == (placement or "").strip().lower()
+
+
+def _ad_is_live(ad: dict[str, Any], now=None) -> bool:
+    today = (now or now_datetime()).date()
+    start_date = ad.get("start_date")
+    end_date = ad.get("end_date")
+    if start_date and get_datetime(start_date).date() > today:
+        return False
+    if end_date and get_datetime(end_date).date() < today:
+        return False
+    return True
+
+
+def _ad_delivery_weight(ad: dict[str, Any]) -> float:
+    """Priority weight, reduced as the campaign exhausts, boosted when behind pace."""
+    limit = cint(ad.get("views_limit"))
+    views = cint(ad.get("views_count"))
+    base = _ad_priority_weight(ad)
+
+    if limit > 0:
+        remaining = max(limit - views, 0)
+        base *= max(remaining / limit, 0.05)
+
+        end_date = ad.get("end_date")
+        if end_date:
+            now = now_datetime()
+            end_dt = get_datetime(end_date)
+            start_dt = get_datetime(ad.get("start_date")) if ad.get("start_date") else now
+            total = max((end_dt - start_dt).total_seconds(), 1)
+            elapsed = min(max((now - start_dt).total_seconds(), 0), total)
+            expected = limit * (elapsed / total)
+            if views < expected:
+                base *= 1 + min((expected - views) / max(limit, 1), 1.5)
+
+    return max(base, 0.001)
+
+
+def _pick_weighted_ad(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(candidates) == 1:
+        return candidates[0]
+    weights = [_ad_delivery_weight(ad) for ad in candidates]
+    return random.choices(candidates, weights=weights, k=1)[0]
+
+
+def _select_rotation_ad(
+    placement: str,
+    mac_address: str | None = None,
+    device_token: str | None = None,
+    session: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Choose an eligible ad for a placement using priority + fair rotation."""
+    now = now_datetime()
+    rows = frappe.get_all(
+        "Hotspot Ad",
+        filters={"status": "Active"},
+        fields=[
+            "name",
+            "title",
+            "ad_type",
+            "video_file",
+            "cta_url",
+            "priority",
+            "ad_placements",
+            "start_date",
+            "end_date",
+            "views_limit",
+            "views_count",
+            "min_watch_seconds",
+        ],
+        ignore_permissions=True,
+    )
+
+    candidates = [
+        ad
+        for ad in rows
+        if _ad_is_live(ad, now)
+        and (
+            cint(ad.get("views_limit")) <= 0
+            or cint(ad.get("views_count")) < cint(ad.get("views_limit"))
+        )
+        and _ad_matches_placement(ad, placement)
+    ]
+    if not candidates:
+        return None
+
+    last_ad = (session or {}).get("last_ad")
+    if last_ad and len(candidates) > 1:
+        without_last = [ad for ad in candidates if ad.get("name") != last_ad]
+        if without_last:
+            candidates = without_last
+
+    return _pick_weighted_ad(candidates)
+
+
+def _ad_payload(ad: dict[str, Any], placement: str) -> dict[str, Any]:
+    return {
+        "name": ad.get("name"),
+        "title": ad.get("title") or frappe._("Sponsor"),
+        "ad_type": ad.get("ad_type") or "Text",
+        "cta_url": ad.get("cta_url") or "",
+        "video_file": ad.get("video_file") or "",
+        "min_watch_seconds": cint(ad.get("min_watch_seconds")),
+        "placement": placement,
+    }
+
+
+def _fallback_ad(placement: str) -> dict[str, Any]:
+    return {
+        "name": "Fallback",
+        "title": frappe._("Welcome to KiliGrid WiFi"),
+        "ad_type": "Text",
+        "cta_url": "",
+        "video_file": "",
+        "min_watch_seconds": 0,
+        "placement": placement,
+    }
+
+
+def _log_ad_impression(
+    ad_id: str | None,
+    mac_address: str | None = None,
+    ip_address: str | None = None,
+    session: str | None = None,
+    placement: str | None = None,
+    gate_stage: str | None = None,
+) -> None:
+    if not ad_id or ad_id == "Fallback":
+        return
+    try:
+        ad = frappe.get_doc("Hotspot Ad", ad_id)
+        ad.views_count = cint(ad.views_count) + 1
+        if cint(ad.views_limit) > 0 and ad.views_count >= cint(ad.views_limit):
+            ad.status = "Completed"
+        ad.save(ignore_permissions=True)
+
+        log = frappe.new_doc("Hotspot Ad View Log")
+        log.ad = ad_id
+        log.session = session
+        log.placement = placement
+        log.gate_stage = gate_stage
+        log.viewer_mac = mac_address
+        log.viewer_ip = ip_address
+        log.insert(ignore_permissions=True)
+    except Exception as e:
+        frappe.log_error(f"Error logging ad view: {e}", "Ad Platform Error")
+
+
 def _to_mb(octets: float) -> float:
     return round((flt(octets) / 1024 / 1024), 2)
 
@@ -702,61 +1107,172 @@ def claim_free_voucher(
     gatewayport: str | None = None,
     authdir: str | None = None,
     hid: str | None = None,
+    plan: str | None = None,
+    device_token: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Claim a free voucher. One claim per MAC address per calendar day.
-    Issues a new complimentary voucher from the free plan, activates it, and returns the session.
+    """Claim a free voucher.
+
+    For ad-gated plans the voucher is issued but **not** activated: the start ad
+    must be completed through ``complete_ad_gate`` first. Internet therefore
+    stays locked even if the guest refreshes or calls the API directly.
     """
     mac_address = _normalize_mac(mac_address)
+    device_token = _normalize_token(device_token)
     ip_address = _normalize_ip(ip_address)
 
-    if not mac_address:
+    if not mac_address and not device_token:
         return _error("Device MAC address is required for free access", "MISSING_MAC")
 
-    # Find the active free plan
-    free_plan = _get_active_free_plan(["name", "plan_name", "requires_ad_view"])
-    if not free_plan:
-        return _error("No free plan is currently available", "NO_FREE_PLAN")
+    # One active session per device. A second voucher must not stack on top of
+    # the first one, and the guest is shown the session they already own.
+    existing_open = _device_open_sessions(mac_address, device_token)
+    if existing_open:
+        row = existing_open[0]
+        return {
+            "ok": False,
+            "code": "ALREADY_CONNECTED",
+            "message": frappe._("This device already has an active session."),
+            "session_id": row.get("session_id"),
+            "voucher_code": frappe.db.get_value(
+                "Hotspot Voucher", row.get("voucher"), "voucher_code"
+            ),
+            "gate_state": row.get("gate_state"),
+        }
+
+    # Resolve the free plan: the one the guest tapped in the portal, or the
+    # deterministic default when no plan was specified.
+    free_plan = None
+    if (plan or "").strip():
+        plan_row = frappe.get_value(
+            "Hotspot Plan", (plan or "").strip(), ["name", "enabled", "is_free"], as_dict=True
+        )
+        if not plan_row or not cint(plan_row.enabled) or not cint(plan_row.is_free):
+            return _error("Selected free plan is currently unavailable", "INVALID_FREE_PLAN")
+        free_plan = plan_row
+    else:
+        free_plan = _get_active_free_plan(["name"])
+        if not free_plan:
+            return _error("No free plan is currently available", "NO_FREE_PLAN")
 
     plan_name = free_plan["name"]
-    requires_ad_view = cint(free_plan.get("requires_ad_view"))
 
-    # Check once-per-day limit
-    if _has_claimed_free_today(mac_address, plan_name):
-        return _error(
-            "You have already used your free access today. Come back tomorrow!",
-            "FREE_ALREADY_CLAIMED",
-        )
+    today = _get_today_free_voucher(
+        mac_address,
+        device_token=device_token,
+        fields=[
+            "name",
+            "plan",
+            "ad_slices_used",
+            "status",
+            "voucher_code",
+            "device_mac",
+            "device_token",
+        ],
+    )
 
-    # Issue a complimentary free voucher
-    plan_doc = frappe.get_doc("Hotspot Plan", plan_name)
-    voucher = frappe.new_doc("Hotspot Voucher")
-    voucher.voucher_code = f"FREE-{secrets.token_hex(5).upper()}"
-    voucher.status = "New"
-    voucher.is_complimentary = 1
-    voucher.plan = plan_doc.name
-    voucher.device_mac = mac_address
-    if ip_address:
-        voucher.ip_address = ip_address
-    if flt(plan_doc.data_limit_mb) > 0:
-        voucher.data_limit_mb = flt(plan_doc.data_limit_mb)
-    voucher.insert(ignore_permissions=True)
+    voucher = None
+    plan_doc = None
+    if today:
+        voucher = frappe.get_doc("Hotspot Voucher", today["name"])
+        plan_doc = _get_plan(voucher.plan)
+        if not cint(plan_doc.is_free):
+            voucher = None
+            plan_doc = None
+        else:
+            plan_name = voucher.plan
+            max_slices = cint(plan_doc.max_slices_per_day) or 4
+            if cint(voucher.ad_slices_used) >= max_slices:
+                return _error(
+                    "You have reached your daily limit of free access.",
+                    "FREE_LIMIT_REACHED",
+                )
+
+            latest = _latest_session_for_voucher(voucher.name)
+            if (
+                cint(plan_doc.ad_gate_end)
+                and latest
+                and (latest.get("gate_state") or "") == GATE_STATE_END
+                and not cint(latest.get("end_ad_seen"))
+            ):
+                return {
+                    "ok": False,
+                    "code": "END_GATE_REQUIRED",
+                    "message": frappe._(
+                        "Watch the final sponsor ad before starting another free session."
+                    ),
+                    "voucher_code": voucher.voucher_code,
+                    "session_id": latest.get("session_id"),
+                    "plan": plan_name,
+                    "gate_stage": GATE_STAGE_END,
+                }
+
+    if not voucher:
+        plan_doc = frappe.get_doc("Hotspot Plan", plan_name)
+        voucher = frappe.new_doc("Hotspot Voucher")
+        voucher.voucher_code = f"FREE-{secrets.token_hex(5).upper()}"
+        voucher.status = "New"
+        voucher.is_complimentary = 1
+        voucher.plan = plan_doc.name
+        voucher.device_mac = mac_address
+        voucher.device_token = device_token
+        if ip_address:
+            voucher.ip_address = ip_address
+        if flt(plan_doc.data_limit_mb) > 0:
+            voucher.data_limit_mb = flt(plan_doc.data_limit_mb)
+        voucher.ad_slices_used = 0
+        voucher.insert(ignore_permissions=True)
+        frappe.db.commit()
+    else:
+        # Keep the identity binding current when the browser token was absent
+        # on the first claim (older portal versions did not send it).
+        changed = False
+        if mac_address and voucher.device_mac != mac_address:
+            voucher.device_mac = mac_address
+            changed = True
+        if device_token and voucher.device_token != device_token:
+            voucher.device_token = device_token
+            changed = True
+        if ip_address and voucher.ip_address != ip_address:
+            voucher.ip_address = ip_address
+            changed = True
+        if changed:
+            voucher.save(ignore_permissions=True)
+            frappe.db.commit()
+
+    requires_ad_view = cint(plan_doc.requires_ad_view)
+
+    if requires_ad_view:
+        # Hard start gate: issue the voucher, but do not authorize the device.
+        return {
+            "ok": True,
+            "message": frappe._("Watch a short sponsor ad to unlock free access."),
+            "voucher_code": voucher.voucher_code,
+            "requires_ad_view": 1,
+            "gate_stage": GATE_STAGE_START,
+            "plan": plan_doc.name,
+            "mid_gate": cint(plan_doc.ad_gate_mid),
+            "end_gate": cint(plan_doc.ad_gate_end),
+        }
+
+    _prepare_free_slice(voucher, plan_doc)
     frappe.db.commit()
 
-    # Activate through the standard flow
     result = activate_voucher(
         voucher_code=voucher.voucher_code,
-        mac_address=mac_address,
+        mac_address=mac_address or voucher.device_mac,
         ip_address=ip_address,
         nas_device=nas_device,
+        device_token=device_token,
+        start_ad_seen=True,
     )
     if not result.get("ok"):
         return result
 
     result["voucher_code"] = voucher.voucher_code
     result["requires_ad_view"] = requires_ad_view
+    result["mid_gate"] = cint(plan_doc.ad_gate_mid)
+    result["end_gate"] = cint(plan_doc.ad_gate_end)
 
-    # Build openNDS redirect URL directly if provided
     redirect_result = build_opennds_redirect(
         session_id=result.get("session_id"),
         voucher_code=voucher.voucher_code,
@@ -774,7 +1290,9 @@ def claim_free_voucher(
         result["redirect_url"] = redirect_result.get("redirect_url")
 
     validity_str = f"{plan_doc.validity_value} {plan_doc.validity_unit or 'Minutes'}"
-    result["message"] = frappe._(f"Free access granted! Enjoy your {validity_str} speed test trial.")
+    result["message"] = frappe._(
+        "Free access granted! Enjoy your {0} free session."
+    ).format(validity_str)
     return result
 
 
@@ -806,7 +1324,9 @@ def payment_transaction_status(payment_ref: str) -> dict[str, Any]:
 
 
 @frappe.whitelist(allow_guest=True)
-def check_pending_paid_voucher(mac_address: str) -> dict[str, Any]:
+def check_pending_paid_voucher(
+    mac_address: str | None = None, device_token: str | None = None
+) -> dict[str, Any]:
     """
     Checks if this MAC address has a paid-but-unused voucher from a successful
     Payment Transaction. This handles the case where the user paid, closed
@@ -814,7 +1334,8 @@ def check_pending_paid_voucher(mac_address: str) -> dict[str, Any]:
     Returns the payment_ref so the frontend can call activate_paid_access.
     """
     mac_address = _normalize_mac(mac_address)
-    if not mac_address:
+    device_token = _normalize_token(device_token)
+    if not mac_address and not device_token:
         return {"ok": False, "found": False}
 
     # Find successful payments whose metadata contains this MAC
@@ -822,7 +1343,14 @@ def check_pending_paid_voucher(mac_address: str) -> dict[str, Any]:
     transactions = frappe.get_all(
         "Payment Transaction",
         filters={"status": "Successful"},
-        fields=["name", "payment_ref", "voucher", "webhook_payload", "plan"],
+        fields=[
+            "name",
+            "payment_ref",
+            "voucher",
+            "webhook_payload",
+            "metadata_json",
+            "plan",
+        ],
         order_by="completed_on desc",
         limit=20,
         ignore_permissions=True,
@@ -838,23 +1366,37 @@ def check_pending_paid_voucher(mac_address: str) -> dict[str, Any]:
         if voucher_status != "New":
             continue
 
-        # Check if metadata contains this MAC address
+        # PesaPal stores the portal metadata on the transaction itself; the
+        # webhook payload is the Snippe-era location. Check both.
         import json as _json
 
-        try:
-            payload = _json.loads(tx.get("webhook_payload") or "{}")
-            meta = (payload.get("data") or {}).get("metadata") or {}
-            stored_mac = _normalize_mac(meta.get("mac_address") or "")
-            if stored_mac == mac_address:
-                return {
-                    "ok": True,
-                    "found": True,
-                    "payment_ref": tx.get("payment_ref"),
-                    "voucher": voucher_name,
-                    "plan": tx.get("plan") or "",
-                }
-        except Exception:
-            continue
+        meta = {}
+        for raw in (tx.get("metadata_json"), tx.get("webhook_payload")):
+            try:
+                payload = _json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            candidate = payload.get("metadata")
+            if not isinstance(candidate, dict):
+                candidate = (payload.get("data") or {}).get("metadata")
+            if isinstance(candidate, dict) and candidate:
+                meta = candidate
+                break
+
+        stored_mac = _normalize_mac(meta.get("mac_address") or "")
+        stored_token = _normalize_token(meta.get("device_token") or "")
+        if (mac_address and stored_mac == mac_address) or (
+            device_token and stored_token == device_token
+        ):
+            return {
+                "ok": True,
+                "found": True,
+                "payment_ref": tx.get("payment_ref"),
+                "voucher": voucher_name,
+                "plan": tx.get("plan") or "",
+            }
 
     return {"ok": True, "found": False}
 
@@ -873,6 +1415,7 @@ def activate_paid_access(
     gatewayport: str | None = None,
     authdir: str | None = None,
     hid: str | None = None,
+    device_token: str | None = None,
 ) -> dict[str, Any]:
     payment_ref = (payment_ref or "").strip()
     if not payment_ref:
@@ -918,6 +1461,7 @@ def activate_paid_access(
         ip_address=ip_address,
         nas_device=nas_device,
         customer=tx.get("customer"),
+        device_token=device_token,
     )
     if not activated.get("ok"):
         return activated
@@ -1011,6 +1555,8 @@ def activate_voucher(
     ip_address: str | None = None,
     nas_device: str | None = None,
     customer: str | None = None,
+    device_token: str | None = None,
+    start_ad_seen: bool = False,
 ) -> dict[str, Any]:
     voucher_code = (voucher_code or "").strip()
     if not voucher_code:
@@ -1026,6 +1572,7 @@ def activate_voucher(
 
     mac_address = _normalize_mac(mac_address)
     ip_address = _normalize_ip(ip_address)
+    device_token = _normalize_token(device_token)
 
     device_error = _validate_device_reuse(
         voucher, mac_address=mac_address, ip_address=ip_address
@@ -1035,6 +1582,38 @@ def activate_voucher(
 
     if voucher.status in {"Blocked", "Expired", "Used"}:
         return _error(f"Voucher is {voucher.status.lower()}", "VOUCHER_NOT_USABLE")
+
+    # A free plan with a start ad may only be authorized by the ad gate.
+    if (
+        cint(plan_doc.is_free)
+        and cint(plan_doc.requires_ad_view)
+        and not start_ad_seen
+    ):
+        return {
+            "ok": False,
+            "code": "START_GATE_REQUIRED",
+            "message": frappe._("Watch the start sponsor ad to unlock this free session."),
+            "voucher_code": voucher.voucher_code,
+            "gate_stage": GATE_STAGE_START,
+        }
+
+    # One active session per device, even when the new voucher is different.
+    other_device_sessions = [
+        row
+        for row in _device_open_sessions(mac_address, device_token)
+        if row.get("voucher") != voucher.name
+    ]
+    if other_device_sessions:
+        row = other_device_sessions[0]
+        return {
+            "ok": False,
+            "code": "ALREADY_CONNECTED",
+            "message": frappe._("This device already has an active session."),
+            "session_id": row.get("session_id"),
+            "voucher_code": frappe.db.get_value(
+                "Hotspot Voucher", row.get("voucher"), "voucher_code"
+            ),
+        }
 
     existing_open_session = frappe.get_all(
         "Hotspot Session",
@@ -1073,6 +1652,8 @@ def activate_voucher(
 
     if mac_address:
         voucher.device_mac = mac_address
+    if device_token:
+        voucher.device_token = device_token
     if ip_address:
         voucher.ip_address = ip_address
     resolved_nas = _resolve_nas_device(nas_device)
@@ -1090,8 +1671,22 @@ def activate_voucher(
     session.customer = voucher.customer
     session.nas_device = resolved_nas
     session.mac_address = voucher.device_mac
+    session.device_token = voucher.device_token
     session.ip_address = voucher.ip_address
     session.start_time = now
+    session.start_ad_seen = 1 if start_ad_seen or not cint(plan_doc.requires_ad_view) else 0
+    session.mid_ad_seen = 0
+    session.end_ad_seen = 0
+    session.gate_state = GATE_STATE_ACTIVE
+
+    if cint(plan_doc.is_free):
+        if cint(plan_doc.ad_gate_mid):
+            session.mid_gate_due = _mid_gate_due(
+                now, voucher.expires_on, cint(plan_doc.mid_gate_percent) or 50
+            )
+        if cint(plan_doc.ad_gate_end):
+            session.end_gate_due = voucher.expires_on
+
     session.insert(ignore_permissions=True)
 
     frappe.db.commit()
@@ -1243,6 +1838,12 @@ def session_status(
             "input_octets",
             "output_octets",
             "total_mb",
+            "device_token",
+            "gate_state",
+            "mid_ad_seen",
+            "end_ad_seen",
+            "mid_gate_due",
+            "end_gate_due",
         ],
         order_by="start_time desc",
         limit=1,
@@ -1259,11 +1860,19 @@ def session_status(
         )
 
     voucher = frappe.get_doc("Hotspot Voucher", s["voucher"])
+    plan_doc = _get_plan(voucher.plan)
     remaining_mb = None
     if flt(voucher.data_limit_mb) > 0:
         remaining_mb = max(
             round(flt(voucher.data_limit_mb) - flt(voucher.data_used_mb), 2), 0
         )
+
+    transfer_used = frappe.db.exists(
+        "Hotspot Session Transfer",
+        {"source_session": s["name"], "status": ["in", ["Pending", "Used"]]},
+    )
+    can_transfer = bool(not cint(plan_doc.is_free) and not transfer_used)
+    pending_gate = _session_pending_gate(s)
 
     return _success(
         "Session status fetched",
@@ -1274,6 +1883,10 @@ def session_status(
             "ip_address": s.get("ip_address"),
             "start_time": s.get("start_time"),
             "total_mb": s.get("total_mb"),
+            "gate_state": s.get("gate_state"),
+            "pending_gate": pending_gate,
+            "can_transfer": can_transfer,
+            "is_free": cint(plan_doc.is_free),
         },
         voucher={
             "code": voucher.voucher_code,
@@ -1328,14 +1941,65 @@ def restore_active_access(
         frappe.db.commit()
         return _success("Voucher already expired", allow=False, mac_address=mac_address)
 
+    other_sessions = [
+        row
+        for row in _device_open_sessions(mac_address)
+        if row.get("voucher") != voucher.name
+    ]
+    if other_sessions:
+        return _success(
+            "Another voucher is already active on this device",
+            allow=False,
+            code="ALREADY_CONNECTED",
+            mac_address=mac_address,
+            session_id=other_sessions[0].get("session_id"),
+        )
+
     open_session_rows = frappe.get_all(
         "Hotspot Session",
         filters={"voucher": voucher.name, "session_status": "Open"},
-        fields=["name", "session_id", "mac_address", "ip_address", "nas_device"],
+        fields=[
+            "name",
+            "session_id",
+            "session_status",
+            "mac_address",
+            "ip_address",
+            "nas_device",
+            "gate_state",
+            "mid_ad_seen",
+            "mid_gate_due",
+            "end_ad_seen",
+            "end_gate_due",
+        ],
         order_by="start_time desc",
         limit=1,
         ignore_permissions=True,
     )
+
+    if open_session_rows:
+        pending_gate = _session_pending_gate(open_session_rows[0])
+        if pending_gate:
+            gated_session = frappe.get_doc("Hotspot Session", open_session_rows[0]["name"])
+            gated_session.gate_state = (
+                GATE_STATE_MID if pending_gate == GATE_STAGE_MID else GATE_STATE_END
+            )
+            _queue_gate_deauth(
+                gated_session,
+                "Mid-session ad gate"
+                if pending_gate == GATE_STAGE_MID
+                else "End-of-session ad gate",
+            )
+            gated_session.save(ignore_permissions=True)
+            frappe.db.commit()
+            return _success(
+                "Ad gate is pending",
+                allow=False,
+                code="AD_GATE_PENDING",
+                gate_stage=pending_gate,
+                mac_address=mac_address,
+                session_id=gated_session.session_id,
+                voucher_code=voucher.voucher_code,
+            )
 
     if open_session_rows:
         session = frappe.get_doc("Hotspot Session", open_session_rows[0]["name"])
@@ -1407,6 +2071,23 @@ def logout_session(session_id: str) -> dict[str, Any]:
         session.total_mb = _to_mb(
             flt(session.input_octets) + flt(session.output_octets)
         )
+
+    # A free plan with an exit ad still owes that ad, even on a manual logout.
+    end_gate_required = False
+    if session.voucher:
+        try:
+            voucher_doc = frappe.get_doc("Hotspot Voucher", session.voucher)
+            plan_doc = _get_plan(voucher_doc.plan)
+            end_gate_required = bool(
+                cint(plan_doc.is_free)
+                and cint(plan_doc.ad_gate_end)
+                and not cint(session.end_ad_seen)
+            )
+        except Exception:
+            frappe.log_error(frappe.get_traceback(), "Could not resolve plan for end gate")
+    session.gate_state = GATE_STATE_END if end_gate_required else GATE_STATE_COMPLETE
+    if end_gate_required:
+        session.end_gate_due = session.end_gate_due or now
     session.save(ignore_permissions=True)
 
     if session.voucher:
@@ -1900,91 +2581,75 @@ def router_sync(
 
 
 @frappe.whitelist(allow_guest=True)
-def get_random_active_ad(mac_address: str | None = None) -> dict[str, Any]:
-    """
-    Returns an active ad to display to the user.
-    Implements the Least-Shown-First equal exposure algorithm.
+def get_random_active_ad(
+    mac_address: str | None = None,
+    placement: str | None = None,
+    device_token: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Return an ad for a placement using priority + fair rotation.
+
+    Placement is one of ``Pre-connect``, ``Mid-session`` or ``End-of-session``.
+    Campaign dates, remaining views, priority and delivery pace are all
+    respected. When no paid ad is eligible the portal falls back to the house
+    message so a gate is never blocked by empty inventory.
     """
     mac_address = _normalize_mac(mac_address)
-    if mac_address:
-        free_plan = _get_active_free_plan(["name", "max_slices_per_day"])
+    device_token = _normalize_token(device_token)
+    placement = (placement or AD_PLACEMENT_PRE).strip() or AD_PLACEMENT_PRE
+
+    if placement == AD_PLACEMENT_PRE and mac_address:
+        free_plan, today_voucher = _get_free_plan_usage(
+            mac_address, ["max_slices_per_day"], device_token=device_token
+        )
         if free_plan:
-            plan_name = free_plan["name"]
             max_slices = cint(free_plan.get("max_slices_per_day")) or 4
-
-            today_start = now_datetime().replace(
-                hour=0, minute=0, second=0, microsecond=0
-            )
-            voucher = frappe.get_all(
-                "Hotspot Voucher",
-                filters={
-                    "plan": plan_name,
-                    "device_mac": mac_address,
-                    "generated_on": (">=", today_start),
-                },
-                fields=["name", "ad_slices_used", "status"],
-                ignore_permissions=True,
-                limit=1,
-            )
-            if voucher and (
-                cint(voucher[0].ad_slices_used) >= max_slices
-                or voucher[0].status == "Expired"
+            if today_voucher and (
+                cint(today_voucher.ad_slices_used) >= max_slices
+                or today_voucher.status == "Expired"
             ):
-                return _error(
-                    frappe._(
-                        "You have reached your daily limit of free access today. Please buy a package to continue!"
-                    ),
-                    "FREE_LIMIT_REACHED",
-                )
+                # A closed voucher is reusable while slices remain; only stop
+                # the guest when the daily allowance is truly exhausted.
+                if cint(today_voucher.ad_slices_used) >= max_slices:
+                    return _error(
+                        frappe._(
+                            "You have reached your daily limit of free access today. Please buy a package to continue!"
+                        ),
+                        "FREE_LIMIT_REACHED",
+                    )
 
-    active_ads = frappe.get_all(
-        "Hotspot Ad",
-        filters={"status": "Active"},
-        fields=[
-            "name",
-            "title",
-            "ad_type",
-            "video_file",
-            "cta_url",
-            "views_limit",
-            "views_count",
-        ],
-        ignore_permissions=True,
-    )
+    session = None
+    if session_id:
+        row = frappe.get_all(
+            "Hotspot Session",
+            filters={"session_id": session_id},
+            fields=[
+                "name",
+                "session_id",
+                "voucher",
+                "mac_address",
+                "device_token",
+                "last_ad",
+                "gate_state",
+            ],
+            limit=1,
+            ignore_permissions=True,
+        )
+        session = row[0] if row else None
+    elif mac_address or device_token:
+        rows = _device_open_sessions(
+            mac_address, device_token, fields=["name", "session_id", "voucher", "last_ad"]
+        )
+        session = rows[0] if rows else None
 
-    valid_ads = [ad for ad in active_ads if cint(ad.views_count) < cint(ad.views_limit)]
-
-    if not valid_ads:
-        return {
-            "ok": True,
-            "ad": {
-                "name": "Fallback",
-                "title": "Welcome to KiliGrid WiFi",
-                "ad_type": "Text",
-                "cta_url": "",
-                "video_file": "",
-            },
-        }
-
-    valid_ads.sort(key=lambda x: cint(x.views_count))
-    lowest_views = cint(valid_ads[0]["views_count"])
-    best_candidates = [
-        ad for ad in valid_ads if cint(ad["views_count"]) == lowest_views
-    ]
-
-    import random
-
-    selected_ad = random.choice(best_candidates)
+    ad = _select_rotation_ad(placement, mac_address, device_token, session)
+    if not ad:
+        return {"ok": True, "ad": _fallback_ad(placement)}
 
     return {
         "ok": True,
-        "ad": {
-            "name": selected_ad.name,
-            "title": selected_ad.title,
-            "ad_type": selected_ad.ad_type,
-            "cta_url": selected_ad.cta_url or "",
-            "video_file": selected_ad.video_file or "",
-        },
+        "ad": _ad_payload(ad, placement),
+        "session_id": (session or {}).get("session_id"),
     }
 
 
@@ -1997,8 +2662,8 @@ def check_free_slice_status(mac_address: str) -> dict[str, Any]:
     if not mac_address:
         return _error("MAC address is required", "MISSING_MAC")
 
-    plan_doc = _get_active_free_plan(
-        ["name", "validity_value", "validity_unit", "max_slices_per_day"]
+    plan_doc, voucher = _get_free_plan_usage(
+        mac_address, ["validity_value", "validity_unit", "max_slices_per_day"]
     )
     if not plan_doc:
         return {
@@ -2008,23 +2673,10 @@ def check_free_slice_status(mac_address: str) -> dict[str, Any]:
             "message": frappe._("No free plan is currently active."),
         }
 
-    plan_name = plan_doc["name"]
+    voucher_row = [voucher] if voucher else []
     max_slices = cint(plan_doc.get("max_slices_per_day")) or 4
 
-    today_start = now_datetime().replace(hour=0, minute=0, second=0, microsecond=0)
-    voucher = frappe.get_all(
-        "Hotspot Voucher",
-        filters={
-            "plan": plan_name,
-            "device_mac": mac_address,
-            "generated_on": (">=", today_start),
-        },
-        fields=["name", "ad_slices_used", "status"],
-        ignore_permissions=True,
-        limit=1,
-    )
-
-    if not voucher:
+    if not voucher_row:
         return {
             "ok": True,
             "allowed": True,
@@ -2034,8 +2686,8 @@ def check_free_slice_status(mac_address: str) -> dict[str, Any]:
             "slice_duration_unit": plan_doc.get("validity_unit") or "Minutes",
         }
 
-    slices_used = cint(voucher[0].get("ad_slices_used") or 0)
-    is_expired = voucher[0].get("status") == "Expired"
+    slices_used = cint(voucher_row[0].get("ad_slices_used") or 0)
+    is_expired = voucher_row[0].get("status") == "Expired"
     allowed = bool(slices_used < max_slices and not is_expired)
 
     return {
@@ -2050,126 +2702,467 @@ def check_free_slice_status(mac_address: str) -> dict[str, Any]:
 
 
 @frappe.whitelist(allow_guest=True)
+def get_pending_free_gate(
+    mac_address: str | None = None,
+    device_token: str | None = None,
+    session_id: str | None = None,
+    voucher_code: str | None = None,
+) -> dict[str, Any]:
+    """Tell the portal whether a free session is currently behind an ad gate."""
+    mac_address = _normalize_mac(mac_address)
+    device_token = _normalize_token(device_token)
+
+    def _payload(stage: str, voucher, session_row, plan) -> dict[str, Any]:
+        placement = {
+            GATE_STAGE_START: AD_PLACEMENT_PRE,
+            GATE_STAGE_MID: AD_PLACEMENT_MID,
+            GATE_STAGE_END: AD_PLACEMENT_END,
+        }[stage]
+        return {
+            "ok": True,
+            "pending": True,
+            "gate_stage": stage,
+            "placement": placement,
+            "voucher_code": getattr(voucher, "voucher_code", None)
+            or (session_row or {}).get("voucher_code"),
+            "session_id": (session_row or {}).get("session_id"),
+            "plan": getattr(voucher, "plan", None),
+            "ad_gate_mid": cint(getattr(plan, "ad_gate_mid", 0)) if plan else 0,
+            "ad_gate_end": cint(getattr(plan, "ad_gate_end", 0)) if plan else 0,
+        }
+
+    # An open session paused at the middle gate.
+    open_sessions = _device_open_sessions(mac_address, device_token)
+    if not open_sessions and session_id:
+        rows = frappe.get_all(
+            "Hotspot Session",
+            filters={"session_id": session_id, "session_status": "Open"},
+            fields=[
+                "name",
+                "session_id",
+                "voucher",
+                "session_status",
+                "mac_address",
+                "device_token",
+                "gate_state",
+                "mid_ad_seen",
+                "mid_gate_due",
+                "end_ad_seen",
+                "end_gate_due",
+            ],
+            limit=1,
+            ignore_permissions=True,
+        )
+        open_sessions = rows
+
+    for row in open_sessions:
+        if _session_pending_gate(row) != GATE_STAGE_MID:
+            continue
+        voucher_doc = frappe.get_doc("Hotspot Voucher", row["voucher"]) if row.get("voucher") else None
+        plan_doc = _get_plan(voucher_doc.plan) if voucher_doc else None
+        return _payload(GATE_STAGE_MID, voucher_doc, row, plan_doc)
+
+    # A fresh voucher whose start ad has not been watched yet.
+    voucher_doc = None
+    if voucher_code:
+        voucher_doc = _resolve_voucher((voucher_code or "").strip())
+    if not voucher_doc:
+        today = _get_today_free_voucher(
+            mac_address,
+            device_token=device_token,
+            fields=["name"],
+        )
+        if today:
+            voucher_doc = frappe.get_doc("Hotspot Voucher", today["name"])
+
+    if voucher_doc:
+        plan_doc = _get_plan(voucher_doc.plan)
+        if (
+            cint(plan_doc.is_free)
+            and cint(plan_doc.requires_ad_view)
+            and voucher_doc.status == "New"
+            and cint(voucher_doc.ad_slices_used) == 0
+        ):
+            return _payload(GATE_STAGE_START, voucher_doc, None, plan_doc)
+
+        latest = _latest_session_for_voucher(voucher_doc.name)
+        if (
+            cint(plan_doc.ad_gate_end)
+            and latest
+            and (latest.get("gate_state") or "") == GATE_STATE_END
+            and not cint(latest.get("end_ad_seen"))
+        ):
+            return _payload(GATE_STAGE_END, voucher_doc, latest, plan_doc)
+
+    return {"ok": True, "pending": False}
+
+
+@frappe.whitelist(allow_guest=True)
+def complete_ad_gate(
+    stage: str,
+    voucher_code: str | None = None,
+    session_id: str | None = None,
+    ad_id: str | None = None,
+    mac_address: str | None = None,
+    ip_address: str | None = None,
+    device_token: str | None = None,
+    nas_device: str | None = None,
+) -> dict[str, Any]:
+    """Record a completed start, mid or end ad and release the matching gate."""
+    stage = (stage or "").strip().lower()
+    if stage not in {GATE_STAGE_START, GATE_STAGE_MID, GATE_STAGE_END}:
+        return _error("stage must be start, mid or end", "INVALID_GATE_STAGE")
+
+    mac_address = _normalize_mac(mac_address)
+    ip_address = _normalize_ip(ip_address)
+    device_token = _normalize_token(device_token)
+
+    session_doc = None
+    if session_id:
+        session_name = frappe.db.get_value(
+            "Hotspot Session", {"session_id": (session_id or "").strip()}, "name"
+        )
+        if session_name:
+            session_doc = frappe.get_doc("Hotspot Session", session_name)
+
+    voucher_doc = None
+    if voucher_code:
+        voucher_doc = _resolve_voucher((voucher_code or "").strip())
+    if not voucher_doc and session_doc and session_doc.voucher:
+        voucher_doc = frappe.get_doc("Hotspot Voucher", session_doc.voucher)
+    if not voucher_doc:
+        return _error("Voucher not found", "INVALID_VOUCHER")
+
+    plan_doc = _get_plan(voucher_doc.plan)
+    if not cint(plan_doc.is_free):
+        return _error("Ad gates only apply to free plans", "NOT_FREE_PLAN")
+
+    placement = {
+        GATE_STAGE_START: AD_PLACEMENT_PRE,
+        GATE_STAGE_MID: AD_PLACEMENT_MID,
+        GATE_STAGE_END: AD_PLACEMENT_END,
+    }[stage]
+
+    if stage == GATE_STAGE_START:
+        if voucher_doc.status in {"Blocked", "Used"}:
+            return _error(f"Voucher is {voucher_doc.status.lower()}", "VOUCHER_NOT_USABLE")
+
+        max_slices = cint(plan_doc.max_slices_per_day) or 4
+        if cint(voucher_doc.ad_slices_used) >= max_slices:
+            return _error("You have reached your daily limit of free access.", "FREE_LIMIT_REACHED")
+
+        _log_ad_impression(
+            ad_id,
+            mac_address=mac_address,
+            ip_address=ip_address,
+            placement=placement,
+            gate_stage=stage,
+        )
+        _prepare_free_slice(voucher_doc, plan_doc)
+        frappe.db.commit()
+
+        result = activate_voucher(
+            voucher_code=voucher_doc.voucher_code,
+            mac_address=mac_address or voucher_doc.device_mac,
+            ip_address=ip_address,
+            nas_device=nas_device,
+            device_token=device_token,
+            start_ad_seen=True,
+        )
+        if not result.get("ok"):
+            return result
+        result["gate_stage"] = stage
+        result["voucher_code"] = voucher_doc.voucher_code
+        result["ad_slices_used"] = voucher_doc.ad_slices_used
+        result["max_slices_per_day"] = max_slices
+        result["message"] = frappe._(
+            "Ad watched successfully! Internet unlocked for this free session."
+        )
+        return result
+
+    if not session_doc:
+        return _error("Session not found", "INVALID_SESSION")
+
+    if stage == GATE_STAGE_MID:
+        if session_doc.session_status != "Open":
+            return _error("Session is no longer active", "SESSION_NOT_OPEN")
+        if cint(session_doc.mid_ad_seen):
+            return _success(
+                "Mid-session ad already completed",
+                session_id=session_doc.session_id,
+                voucher_code=voucher_doc.voucher_code,
+                gate_stage=stage,
+            )
+
+        _log_ad_impression(
+            ad_id,
+            mac_address=mac_address,
+            ip_address=ip_address,
+            session=session_doc.name,
+            placement=placement,
+            gate_stage=stage,
+        )
+        session_doc.mid_ad_seen = 1
+        session_doc.gate_state = GATE_STATE_ACTIVE
+        session_doc.last_ad = ad_id if ad_id and ad_id != "Fallback" else session_doc.last_ad
+        _clear_gate_deauth(session_doc)
+        session_doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        return _success(
+            "Mid-session ad completed. Reconnecting...",
+            session_id=session_doc.session_id,
+            voucher_code=voucher_doc.voucher_code,
+            gate_stage=stage,
+        )
+
+    # End gate.
+    if cint(session_doc.end_ad_seen):
+        return _success(
+            "End-of-session ad already completed",
+            session_id=session_doc.session_id,
+            voucher_code=voucher_doc.voucher_code,
+            gate_stage=stage,
+        )
+
+    _log_ad_impression(
+        ad_id,
+        mac_address=mac_address,
+        ip_address=ip_address,
+        session=session_doc.name,
+        placement=placement,
+        gate_stage=stage,
+    )
+    session_doc.end_ad_seen = 1
+    session_doc.gate_state = GATE_STATE_COMPLETE
+    session_doc.last_ad = ad_id if ad_id and ad_id != "Fallback" else session_doc.last_ad
+    session_doc.save(ignore_permissions=True)
+    frappe.db.commit()
+    return _success(
+        "End-of-session ad completed.",
+        session_id=session_doc.session_id,
+        voucher_code=voucher_doc.voucher_code,
+        gate_stage=stage,
+    )
+
+
+@frappe.whitelist(allow_guest=True)
 def log_ad_view_and_claim_slice(
     mac_address: str,
     ad_id: str,
     ip_address: str | None = None,
     nas_device: str | None = None,
+    device_token: str | None = None,
+    voucher_code: str | None = None,
+    stage: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Logs the ad view event and updates the daily free voucher with a new 15-minute slice.
-    """
-    mac_address = _normalize_mac(mac_address)
-    ip_address = _normalize_ip(ip_address)
-
-    if not mac_address:
-        return _error("Device MAC address is required", "MISSING_MAC")
-
-    if ad_id and ad_id != "Fallback":
-        try:
-            ad = frappe.get_doc("Hotspot Ad", ad_id)
-            ad.views_count = cint(ad.views_count) + 1
-            if ad.views_count >= ad.views_limit:
-                ad.status = "Completed"
-            ad.save(ignore_permissions=True)
-
-            log = frappe.new_doc("Hotspot Ad View Log")
-            log.ad = ad_id
-            log.viewer_mac = mac_address
-            log.viewer_ip = ip_address
-            log.insert(ignore_permissions=True)
-        except Exception as e:
-            frappe.log_error(f"Error logging ad view: {e}", "Ad Platform Error")
-
-    plan_doc = _get_active_free_plan(
-        [
-            "name",
-            "validity_value",
-            "validity_unit",
-            "max_slices_per_day",
-            "data_limit_mb",
-        ]
-    )
-    if not plan_doc:
-        return _error("No free plan is currently available", "NO_FREE_PLAN")
-
-    plan_name = plan_doc["name"]
-    slice_duration_val = cint(plan_doc.get("validity_value")) or 15
-    slice_duration_unit = (plan_doc.get("validity_unit") or "Minutes").lower()
-    max_slices = cint(plan_doc.get("max_slices_per_day")) or 4
-
-    now = now_datetime()
-    if slice_duration_unit.startswith("minute"):
-        slice_expiry = add_to_date(now, minutes=slice_duration_val)
-    elif slice_duration_unit.startswith("hour"):
-        slice_expiry = add_to_date(now, hours=slice_duration_val)
-    else:
-        slice_expiry = add_to_date(now, days=slice_duration_val)
-
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    existing_voucher = frappe.get_all(
-        "Hotspot Voucher",
-        filters={
-            "plan": plan_name,
-            "device_mac": mac_address,
-            "generated_on": (">=", today_start),
-        },
-        fields=["name", "ad_slices_used", "status"],
-        ignore_permissions=True,
-        limit=1,
-    )
-
-    if existing_voucher:
-        voucher_doc = frappe.get_doc("Hotspot Voucher", existing_voucher[0]["name"])
-        if (
-            cint(voucher_doc.ad_slices_used) >= max_slices
-            or voucher_doc.status == "Expired"
-        ):
-            return _error(
-                "You have reached your daily limit of free access.",
-                "FREE_LIMIT_REACHED",
-            )
-
-        voucher_doc.ad_slices_used = cint(voucher_doc.ad_slices_used) + 1
-        voucher_doc.current_slice_expires_on = slice_expiry
-        voucher_doc.status = "Active"
-        voucher_doc.save(ignore_permissions=True)
-        voucher_code = voucher_doc.voucher_code
-    else:
-        voucher_doc = frappe.new_doc("Hotspot Voucher")
-        voucher_doc.voucher_code = f"FREE-{secrets.token_hex(5).upper()}"
-        voucher_doc.status = "Active"
-        voucher_doc.is_complimentary = 1
-        voucher_doc.plan = plan_name
-        voucher_doc.device_mac = mac_address
-        if ip_address:
-            voucher_doc.ip_address = ip_address
-        if flt(plan_doc.get("data_limit_mb")) > 0:
-            voucher_doc.data_limit_mb = flt(plan_doc.get("data_limit_mb"))
-        voucher_doc.ad_slices_used = 1
-        voucher_doc.current_slice_expires_on = slice_expiry
-        voucher_doc.insert(ignore_permissions=True)
-        voucher_code = voucher_doc.voucher_code
-
-    frappe.db.commit()
-
-    result = activate_voucher(
+    """Backwards-compatible alias for completing the start gate."""
+    return complete_ad_gate(
+        stage=stage or GATE_STAGE_START,
         voucher_code=voucher_code,
+        ad_id=ad_id,
         mac_address=mac_address,
         ip_address=ip_address,
+        device_token=device_token,
         nas_device=nas_device,
     )
 
-    if not result.get("ok"):
-        return result
 
-    result["voucher_code"] = voucher_code
-    result["ad_slices_used"] = voucher_doc.ad_slices_used
-    result["max_slices_per_day"] = max_slices
-    result["message"] = frappe._(
-        "Ad watched successfully! Internet unlocked for next {0} {1}."
-    ).format(slice_duration_val, frappe._(plan_doc.get("validity_unit") or "Minutes"))
-    return result
+def _transfer_token_hash(token: str) -> str:
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def _transfer_qr_data_uri(value: str) -> str:
+    try:
+        import base64
+        import io
+
+        from pyqrcode import create as qrcreate
+
+        stream = io.BytesIO()
+        qrcreate(value).svg(stream, scale=5, quiet_zone=1)
+        return "data:image/svg+xml;base64," + base64.b64encode(stream.getvalue()).decode()
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Could not render session transfer QR")
+        return ""
+
+
+@frappe.whitelist(allow_guest=True)
+def create_session_transfer(
+    session_id: str,
+    device_token: str | None = None,
+) -> dict[str, Any]:
+    """Create a one-time QR transfer for a paid session.
+
+    Free sessions stay device-locked. Each paid session may be transferred once;
+    the token is short-lived and only its hash is stored.
+    """
+    session_id = (session_id or "").strip()
+    if not session_id:
+        return _error("session_id is required", "MISSING_SESSION")
+
+    session_name = frappe.db.get_value(
+        "Hotspot Session", {"session_id": session_id}, "name"
+    )
+    if not session_name:
+        return _error("Session not found", "INVALID_SESSION")
+
+    session = frappe.get_doc("Hotspot Session", session_name)
+    if session.session_status != "Open":
+        return _error("This session is no longer active", "SESSION_NOT_OPEN")
+
+    voucher = frappe.get_doc("Hotspot Voucher", session.voucher)
+    plan_doc = _get_plan(voucher.plan)
+    if cint(plan_doc.is_free):
+        return _error(
+            "Free sessions cannot be transferred. Buy a paid package to transfer.",
+            "TRANSFER_PAID_ONLY",
+        )
+
+    existing = frappe.db.exists(
+        "Hotspot Session Transfer",
+        {"source_session": session.name, "status": ["in", ["Pending", "Used"]]},
+    )
+    if existing:
+        return _error("This session has already been transferred or has a pending transfer.", "TRANSFER_LIMIT")
+
+    token = secrets.token_urlsafe(24)
+    now = now_datetime()
+    transfer = frappe.new_doc("Hotspot Session Transfer")
+    transfer.transfer_id = f"TR-{secrets.token_hex(6).upper()}"
+    transfer.status = "Pending"
+    transfer.voucher = voucher.name
+    transfer.source_session = session.name
+    transfer.token_hash = _transfer_token_hash(token)
+    transfer.expires_on = add_to_date(now, minutes=5)
+    transfer.created_from_mac = session.mac_address
+    transfer.insert(ignore_permissions=True)
+    frappe.db.commit()
+
+    transfer_url = get_url(f"/hotspot/login?transfer_token={quote(token, safe='')}")
+    return _success(
+        "Transfer code created",
+        transfer_id=transfer.transfer_id,
+        transfer_url=transfer_url,
+        qr_data_uri=_transfer_qr_data_uri(transfer_url),
+        expires_on=transfer.expires_on,
+    )
+
+
+@frappe.whitelist(allow_guest=True)
+def redeem_session_transfer(
+    token: str,
+    mac_address: str | None = None,
+    ip_address: str | None = None,
+    device_token: str | None = None,
+    nas_device: str | None = None,
+) -> dict[str, Any]:
+    """Redeem a QR transfer on the new device and move the paid session to it."""
+    token = (token or "").strip()
+    mac_address = _normalize_mac(mac_address)
+    ip_address = _normalize_ip(ip_address)
+    device_token = _normalize_token(device_token)
+
+    if not token:
+        return _error("Transfer code is required", "MISSING_TRANSFER_TOKEN")
+    if not mac_address and not device_token:
+        return _error(
+            "Connect to the hotspot WiFi before scanning the transfer code.",
+            "MISSING_MAC",
+        )
+
+    transfer_name = frappe.db.get_value(
+        "Hotspot Session Transfer", {"token_hash": _transfer_token_hash(token)}, "name"
+    )
+    if not transfer_name:
+        return _error("Transfer code is invalid", "INVALID_TRANSFER_TOKEN")
+
+    transfer = frappe.get_doc("Hotspot Session Transfer", transfer_name)
+    if transfer.status != "Pending":
+        return _error(f"Transfer code is already {transfer.status.lower()}", "TRANSFER_NOT_PENDING")
+    if get_datetime(transfer.expires_on) <= now_datetime():
+        transfer.status = "Expired"
+        transfer.save(ignore_permissions=True)
+        frappe.db.commit()
+        return _error("Transfer code has expired. Create a new one.", "TRANSFER_EXPIRED")
+
+    # The new device must not already own a session.
+    existing_device_sessions = _device_open_sessions(mac_address, device_token)
+    if existing_device_sessions:
+        return _error(
+            "This device already has an active session. Log out first.",
+            "ALREADY_CONNECTED",
+        )
+
+    voucher = frappe.get_doc("Hotspot Voucher", transfer.voucher)
+    plan_doc = _get_plan(voucher.plan)
+    if cint(plan_doc.is_free):
+        transfer.status = "Cancelled"
+        transfer.save(ignore_permissions=True)
+        frappe.db.commit()
+        return _error("Free sessions cannot be transferred.", "TRANSFER_PAID_ONLY")
+
+    if voucher.status in {"Blocked", "Expired", "Used"}:
+        return _error(f"Voucher is {voucher.status.lower()}", "VOUCHER_NOT_USABLE")
+
+    source_session = frappe.get_doc("Hotspot Session", transfer.source_session)
+    now = now_datetime()
+
+    if source_session.session_status == "Open":
+        source_session.session_status = "Transferred"
+        source_session.stop_time = now
+        if not flt(source_session.total_mb):
+            source_session.total_mb = _to_mb(
+                flt(source_session.input_octets) + flt(source_session.output_octets)
+            )
+        if source_session.mac_address or source_session.ip_address:
+            source_session.terminate_cause = f"{DEAUTH_PENDING_PREFIX}Session transferred"
+        source_session.save(ignore_permissions=True)
+
+    resolved_nas = _resolve_nas_device(nas_device) or voucher.last_nas
+    voucher.device_mac = mac_address or voucher.device_mac
+    voucher.device_token = device_token or voucher.device_token
+    if ip_address:
+        voucher.ip_address = ip_address
+    if resolved_nas:
+        voucher.last_nas = resolved_nas
+    voucher.save(ignore_permissions=True)
+
+    new_session = frappe.new_doc("Hotspot Session")
+    new_session.session_id = f"HS-{secrets.token_hex(6).upper()}"
+    new_session.session_status = "Open"
+    new_session.voucher = voucher.name
+    new_session.customer = voucher.customer
+    new_session.nas_device = resolved_nas
+    new_session.mac_address = voucher.device_mac
+    new_session.device_token = voucher.device_token
+    new_session.ip_address = voucher.ip_address
+    new_session.start_time = now
+    new_session.gate_state = GATE_STATE_ACTIVE
+    new_session.start_ad_seen = 1
+    new_session.insert(ignore_permissions=True)
+
+    transfer.status = "Used"
+    transfer.used_on = now
+    transfer.to_mac = mac_address
+    transfer.to_ip = ip_address
+    transfer.to_device_token = device_token
+    transfer.save(ignore_permissions=True)
+    frappe.db.commit()
+
+    _push_wireguard_authentication(
+        nas_device=resolved_nas,
+        mac_address=voucher.device_mac,
+        session_minutes=_remaining_session_minutes(voucher.expires_on) or 1,
+        voucher_code=voucher.voucher_code,
+    )
+
+    return _success(
+        "Session transferred. You are now connected on this device.",
+        session_id=new_session.session_id,
+        voucher_code=voucher.voucher_code,
+        expires_on=voucher.expires_on,
+        mac_address=voucher.device_mac,
+    )
 
 
 @frappe.whitelist(allow_guest=True)

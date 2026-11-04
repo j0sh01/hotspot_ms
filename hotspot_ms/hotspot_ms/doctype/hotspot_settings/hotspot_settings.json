@@ -9,7 +9,9 @@
   "portal_accent_color",
   "customer_support_number",
   "enable_maintenance_mode",
-  "maintenance_message"
+  "maintenance_message",
+  "section_break_payments",
+  "payment_provider"
  ],
  "fields": [
   {
@@ -49,6 +51,20 @@
    "fieldname": "maintenance_message",
    "fieldtype": "Small Text",
    "label": "Maintenance Message"
+  },
+  {
+   "fieldname": "section_break_payments",
+   "fieldtype": "Section Break",
+   "label": "Payments"
+  },
+  {
+   "default": "Snippe",
+   "description": "Payment gateway the guest portal uses for paid packages. Configure the matching provider (Snippe Settings / PesaPal Settings) with its credentials and IPN/webhook.",
+   "fieldname": "payment_provider",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Payment Provider",
+   "options": "Snippe\nPesaPal"
   }
  ],
  "grid_page_length": 50,

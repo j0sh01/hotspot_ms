@@ -7,6 +7,31 @@
   <link rel="icon" href="{{ portal_logo_url | e }}" />
   <link rel="stylesheet" href="/assets/hotspot_ms/css/portal.css" />
   <style>:root { --accent: {{ portal_accent_color | e }}; --accent-hover: {{ portal_accent_color | e }}; }</style>
+  <script>
+    window.HOTSPOT_END_GATE = {
+      required: {{ 'true' if end_gate_required else 'false' }},
+      voucher_code: {{ (end_gate_voucher or '') | tojson }},
+      session_id: {{ (end_gate_session or '') | tojson }}
+    };
+    window.HOTSPOT_TRANSLATIONS = {
+      "Sponsor": "{{ _('Sponsor') }}",
+      "Unlock in": "{{ _('Unlock in') }}",
+      "Completed": "{{ _('Completed') }}",
+      "Please watch the full ad": "{{ _('Please watch the full ad') }}",
+      "Learn more": "{{ _('Learn more') }}",
+      "Unlock next free session": "{{ _('Unlock next free session') }}",
+      "Could not load the ad.": "{{ _('Could not load the ad.') }}",
+      "Could not complete the ad.": "{{ _('Could not complete the ad.') }}",
+      "Ad completed. Another free session is unlocked.": "{{ _('Ad completed. Another free session is unlocked.') }}",
+      "Something went wrong. Please try again.": "{{ _('Something went wrong. Please try again.') }}"
+    };
+    function __(text, args) {
+      args = args || [];
+      var out = window.HOTSPOT_TRANSLATIONS[text] || text;
+      for (var i = 0; i < args.length; i++) out = out.replace("{" + i + "}", args[i]);
+      return out;
+    }
+  </script>
 </head>
 <body>
   {% include "templates/includes/hotspot/nav.html" %}
@@ -15,9 +40,33 @@
     <section class="stack-sm">
       <h1 class="page-title">{{ _("Your session has ended") }}</h1>
       <p class="muted small">
-        {{ _("Your time or data allowance has run out. Buy another package to get back online.") }}
+        {{ _("Your time or data allowance has run out. Watch the last sponsor ad for another free session, or buy a package to get back online straight away.") }}
       </p>
     </section>
+
+    {% if end_gate_required %}
+    <section id="end-gate" class="card stack-sm"
+             data-voucher="{{ end_gate_voucher | e }}" data-session="{{ end_gate_session | e }}">
+      <div class="row-between">
+        <div>
+          <div class="section-title">{{ _("One last sponsor message") }}</div>
+          <p class="small muted">{{ _("Watch this short ad to unlock another free session.") }}</p>
+        </div>
+        <span id="end-gate-timer" class="badge">{{ _("Unlock in") }} 8s</span>
+      </div>
+      <div class="adwall-stage">
+        <video id="end-gate-video" class="hidden" playsinline muted controls></video>
+        <img id="end-gate-image" class="hidden" src="" alt="" />
+        <div id="end-gate-text" class="adwall-text hidden">
+          <h3 id="end-gate-text-title" class="plan-name"></h3>
+          <p class="small muted">{{ _("Your free access is supported by local advertisers.") }}</p>
+        </div>
+      </div>
+      <a id="end-gate-cta" class="btn btn-block hidden" href="#" target="_blank" rel="noopener">{{ _("Learn more") }}</a>
+      <button id="end-gate-unlock" type="button" class="btn btn-primary btn-block" disabled>{{ _("Please watch the full ad") }}</button>
+      <p id="end-gate-feedback" class="small muted"></p>
+    </section>
+    {% endif %}
 
     <section class="card stack-sm">
       <div class="row-between">
@@ -25,6 +74,7 @@
       </div>
       <p class="small">{{ _("Pick a new package and pay with mobile money. Access is restored as soon as the payment is confirmed.") }}</p>
       <a class="btn btn-primary btn-block" href="/hotspot/login">{{ _("Buy internet access") }}</a>
+      <a id="btn-free-next" class="btn btn-block" href="/hotspot/login">{{ _("Get free access") }}</a>
     </section>
 
     <p class="small muted center">
@@ -38,5 +88,169 @@
   </main>
 
   {% include "templates/includes/hotspot/footer.html" %}
+
+  {% if end_gate_required %}
+  <script>
+    (function () {
+      "use strict";
+
+      var config = window.HOTSPOT_END_GATE || {};
+      if (!config.required) return;
+
+      var timerEl = document.getElementById("end-gate-timer");
+      var video = document.getElementById("end-gate-video");
+      var image = document.getElementById("end-gate-image");
+      var textBox = document.getElementById("end-gate-text");
+      var textTitle = document.getElementById("end-gate-text-title");
+      var cta = document.getElementById("end-gate-cta");
+      var unlock = document.getElementById("end-gate-unlock");
+      var feedback = document.getElementById("end-gate-feedback");
+
+      function getDeviceToken() {
+        try {
+          var key = "hs_device_token";
+          var existing = window.localStorage.getItem(key);
+          if (existing) return existing;
+          var token = "dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+          window.localStorage.setItem(key, token);
+          return token;
+        } catch (e) {
+          return "";
+        }
+      }
+      var deviceToken = getDeviceToken();
+
+      function setFeedback(text) {
+        if (feedback) feedback.textContent = text || "";
+      }
+
+      function callApi(method, params) {
+        return new Promise(function (resolve, reject) {
+          var qs = [];
+          for (var key in params) {
+            if (params.hasOwnProperty(key) && params[key] !== null && params[key] !== undefined && String(params[key]).trim() !== "") {
+              qs.push(encodeURIComponent(key) + "=" + encodeURIComponent(params[key]));
+            }
+          }
+          var xhr = new XMLHttpRequest();
+          xhr.open("GET", "/api/method/" + method + (qs.length ? "?" + qs.join("&") : ""), true);
+          xhr.withCredentials = true;
+          xhr.setRequestHeader("Accept", "application/json");
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                var data = JSON.parse(xhr.responseText);
+                resolve(data.message || {});
+              } catch (e) {
+                reject(e);
+              }
+            } else {
+              reject(new Error("Request failed"));
+            }
+          };
+          xhr.onerror = function () { reject(new Error("Network error")); };
+          xhr.send();
+        });
+      }
+
+      function readyToUnlock() {
+        timerEl.textContent = __("Completed");
+        timerEl.classList.add("badge-ok");
+        unlock.disabled = false;
+        unlock.textContent = __("Unlock next free session");
+      }
+
+      function showAd(ad) {
+        if (ad.cta_url) {
+          cta.href = ad.cta_url;
+          cta.classList.remove("hidden");
+        }
+
+        var duration = 8;
+        if (ad.ad_type === "Video" && ad.video_file) {
+          video.src = ad.video_file;
+          video.classList.remove("hidden");
+          video.muted = false;
+          var playPromise = video.play();
+          if (playPromise !== undefined) {
+            playPromise.catch(function () { video.muted = true; video.play(); });
+          }
+          video.onloadedmetadata = function () {
+            if (video.duration && video.duration > 0) duration = Math.min(Math.round(video.duration), 120);
+          };
+        } else if (ad.ad_type === "Image Carousel" && ad.video_file) {
+          image.src = ad.video_file;
+          image.classList.remove("hidden");
+          duration = 10;
+        } else {
+          textTitle.textContent = ad.title || __("Sponsor");
+          textBox.classList.remove("hidden");
+        }
+
+        if (ad.min_watch_seconds) {
+          duration = Number(ad.min_watch_seconds) || duration;
+        }
+
+        function tick() {
+          if (duration > 0) {
+            timerEl.textContent = __("Unlock in") + " " + duration + "s";
+            duration -= 1;
+            window.setTimeout(tick, 1000);
+          } else {
+            readyToUnlock();
+          }
+        }
+        tick();
+
+        unlock.onclick = function () {
+          unlock.disabled = true;
+          unlock.innerHTML = '<span class="spinner"></span>';
+          callApi("hotspot_ms.api.portal.complete_ad_gate", {
+            stage: "end",
+            voucher_code: config.voucher_code,
+            session_id: config.session_id,
+            ad_id: ad.name,
+            device_token: deviceToken
+          })
+            .then(function (done) {
+              if (!done.ok) {
+                setFeedback(done.message || __("Could not complete the ad."));
+                unlock.disabled = false;
+                unlock.textContent = __("Unlock next free session");
+                return;
+              }
+              timerEl.textContent = __("Completed");
+              setFeedback(done.message || __("Ad completed. Another free session is unlocked."));
+              unlock.classList.add("hidden");
+              document.getElementById("end-gate").classList.add("gate-cleared");
+            })
+            .catch(function () {
+              setFeedback(__("Something went wrong. Please try again."));
+              unlock.disabled = false;
+              unlock.textContent = __("Unlock next free session");
+            });
+        };
+      }
+
+      callApi("hotspot_ms.api.portal.get_random_active_ad", {
+        placement: "End-of-session",
+        session_id: config.session_id
+      })
+        .then(function (res) {
+          if (!res.ok || !res.ad) {
+            setFeedback(res.message || __("Could not load the ad."));
+            readyToUnlock();
+            return;
+          }
+          showAd(res.ad);
+        })
+        .catch(function () {
+          setFeedback(__("Could not load the ad."));
+          readyToUnlock();
+        });
+    })();
+  </script>
+  {% endif %}
 </body>
 </html>

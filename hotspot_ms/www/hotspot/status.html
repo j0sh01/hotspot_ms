@@ -16,7 +16,18 @@
       "Unlimited": "{{ _('Unlimited') }}",
       "No data limit on this plan.": "{{ _('No data limit on this plan.') }}",
       "{0}% of your data used": "{{ _('{0}% of your data used') }}",
-      "{0}% of your data left": "{{ _('{0}% of your data left') }}"
+      "{0}% of your data left": "{{ _('{0}% of your data left') }}",
+      "Move this session": "{{ _('Move this session') }}",
+      "Show transfer code": "{{ _('Show transfer code') }}",
+      "Transfer session": "{{ _('Transfer session') }}",
+      "Scan this code on the new device before it expires.": "{{ _('Scan this code on the new device before it expires.') }}",
+      "Transfer QR code": "{{ _('Transfer QR code') }}",
+      "Close": "{{ _('Close') }}",
+      "This session can only be transferred once.": "{{ _('This session can only be transferred once.') }}",
+      "Could not create transfer code.": "{{ _('Could not create transfer code.') }}",
+      "Preparing...": "{{ _('Preparing...') }}",
+      "This code expires at {0}.": "{{ _('This code expires at {0}.') }}",
+      "Only paid sessions can be transferred.": "{{ _('Only paid sessions can be transferred.') }}"
     };
     function __(text, args) {
       args = args || [];
@@ -66,6 +77,14 @@
 
     <div id="status-message" class="notice hidden"><p></p></div>
 
+    <section id="transfer-card" class="card stack-sm hidden">
+      <div class="row-between">
+        <span class="section-title">{{ _("Move this session") }}</span>
+      </div>
+      <p class="small muted">{{ _("Scan the code on your other phone to continue this paid session there. Each session can be transferred once.") }}</p>
+      <button id="btn-transfer" type="button" class="btn btn-block">{{ _("Show transfer code") }}</button>
+    </section>
+
     <div class="row" style="justify-content:center;">
       <a class="btn" href="/hotspot/login">{{ _("Buy more data") }}</a>
       <button id="btn-logout" type="button" class="btn">{{ _("Log out") }}</button>
@@ -73,6 +92,23 @@
   </main>
 
   {% include "templates/includes/hotspot/footer.html" %}
+
+  <div id="transfer-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="plan-name">{{ _("Transfer session") }}</div>
+          <div class="small muted">{{ _("Scan this code on the new device before it expires.") }}</div>
+        </div>
+        <button id="transfer-close" type="button" class="close-x" aria-label="{{ _('Close') }}">&times;</button>
+      </div>
+      <div class="modal-body stack-sm" style="text-align:center;">
+        <img id="transfer-qr" src="" alt="{{ _('Transfer QR code') }}" style="max-width:240px;margin:0 auto;display:block;" />
+        <a id="transfer-link" class="small" href="#" target="_blank" rel="noopener"></a>
+        <p id="transfer-feedback" class="small muted"></p>
+      </div>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -97,6 +133,14 @@
         remainingBar: document.getElementById("remaining-bar"),
         remainingNote: document.getElementById("remaining-note")
       };
+      var transferCard = document.getElementById("transfer-card");
+      var btnTransfer = document.getElementById("btn-transfer");
+      var transferModal = document.getElementById("transfer-modal");
+      var transferClose = document.getElementById("transfer-close");
+      var transferQr = document.getElementById("transfer-qr");
+      var transferLink = document.getElementById("transfer-link");
+      var transferFeedback = document.getElementById("transfer-feedback");
+      var autoCloseTimer = null;
 
       function getParam(key) {
         var vars = window.location.search.substring(1).split("&");
@@ -181,7 +225,7 @@
           pillEl.textContent = __("Ended");
           showMessage(false, result.message || __("No active session."));
           if ((result.code || "") === "NO_ACTIVE_SESSION") {
-            window.location.href = "/hotspot/expired";
+            window.location.href = expiredUrl();
           }
           return;
         }
@@ -201,10 +245,73 @@
         pillEl.textContent = __("Connected");
         showMessage(true, __("Session is active."));
 
-        // This tab was opened by the captive portal; tidy it up if we can.
-        window.setTimeout(function () {
-          try { window.close(); } catch (e) {}
-        }, 4000);
+        if (transferCard) {
+          var canTransfer = Boolean(session.can_transfer);
+          transferCard.classList.toggle("hidden", !canTransfer);
+          if (!canTransfer && session.is_free) {
+            transferCard.classList.add("hidden");
+          }
+        }
+
+        // This tab was opened by the captive portal; tidy it up if we can,
+        // unless the guest is showing the transfer code.
+        if (!autoCloseTimer) {
+          autoCloseTimer = window.setTimeout(function () {
+            try { window.close(); } catch (e) {}
+          }, 15000);
+        }
+      }
+
+      function expiredUrl() {
+        var query = [];
+        if (voucherCode) query.push("voucher_code=" + encodeURIComponent(voucherCode));
+        if (sessionId) query.push("session_id=" + encodeURIComponent(sessionId));
+        return "/hotspot/expired" + (query.length ? "?" + query.join("&") : "");
+      }
+
+      function closeTransferModal() {
+        if (transferModal) transferModal.classList.add("hidden");
+      }
+
+      if (btnTransfer) {
+        btnTransfer.addEventListener("click", function () {
+          if (!sessionId) return;
+          if (autoCloseTimer) {
+            window.clearTimeout(autoCloseTimer);
+            autoCloseTimer = null;
+          }
+          btnTransfer.disabled = true;
+          btnTransfer.textContent = __("Preparing...");
+          var result = callApi("hotspot_ms.api.portal.create_session_transfer", {
+            session_id: sessionId
+          });
+          btnTransfer.disabled = false;
+          btnTransfer.textContent = __("Show transfer code");
+
+          if (!result.ok) {
+            showMessage(false, result.message || __("Could not create transfer code."));
+            return;
+          }
+
+          if (transferQr) transferQr.src = result.qr_data_uri || "";
+          if (transferLink) {
+            transferLink.href = result.transfer_url || "#";
+            transferLink.textContent = result.transfer_url || "";
+          }
+          if (transferFeedback) {
+            transferFeedback.textContent = result.expires_on
+              ? __("This code expires at {0}.", [formatDate(result.expires_on)])
+              : "";
+          }
+          if (transferModal) transferModal.classList.remove("hidden");
+        });
+      }
+
+      if (transferClose) transferClose.addEventListener("click", closeTransferModal);
+      if (transferModal) {
+        transferModal.addEventListener("click", function (event) {
+          if (event.target === transferModal) closeTransferModal();
+        });
       }
 
       var btnLogout = document.getElementById("btn-logout");
@@ -216,7 +323,7 @@
           }
           btnLogout.disabled = true;
           callApi("hotspot_ms.api.portal.logout_session", { session_id: sessionId });
-          window.location.href = "/hotspot/expired";
+          window.location.href = expiredUrl();
         });
       }
 

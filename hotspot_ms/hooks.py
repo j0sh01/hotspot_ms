@@ -180,9 +180,13 @@ scheduler_events = {
 	"cron": {
 		"*/1 * * * *": [
 			"hotspot_ms.tasks.close_expired_or_used_sessions",
+			"hotspot_ms.tasks.process_ad_gates",
 		],
 		"*/2 * * * *": [
 			"hotspot_ms.tasks.auto_activate_stuck_vouchers",
+		],
+		"*/5 * * * *": [
+			"hotspot_ms.tasks.sync_pending_pesapal_payments",
 		],
 		"*/3 * * * *": [
 			"hotspot_ms.tasks.sync_all_routers_data",

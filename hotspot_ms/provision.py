@@ -20,21 +20,27 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
 		"plan_name": "Free - 10 Minutes Speed Test",
 		"price": 0,
 		"is_free": 1,
-		"requires_ad_view": 0,
+		"requires_ad_view": 1,
+		"ad_gate_mid": 1,
+		"ad_gate_end": 1,
+		"mid_gate_percent": 50,
 		"validity_value": 10,
 		"validity_unit": "Minutes",
 		"max_slices_per_day": 4,
-		"description": "Free 10-minute speed test trial. One claim per device per day.",
+		"description": "Watch three short sponsor ads to unlock free access. One claim per device per day.",
 	},
 	{
 		"plan_name": "Free - 1 Hour (Ad Supported)",
 		"price": 0,
 		"is_free": 1,
 		"requires_ad_view": 1,
+		"ad_gate_mid": 1,
+		"ad_gate_end": 1,
+		"mid_gate_percent": 50,
 		"validity_value": 15,
 		"validity_unit": "Minutes",
 		"max_slices_per_day": 4,
-		"description": "Watch a short ad to unlock 15 more minutes, up to 4 times a day.",
+		"description": "Watch three short ads to unlock 15 minutes of access, up to 4 times a day.",
 	},
 	{
 		"plan_name": "TSh 500 - 6 Hours",
@@ -153,6 +159,9 @@ def ensure_plans(dry_run: bool = False) -> dict[str, Any]:
 				"currency": "TZS",
 				"is_free": row.get("is_free", 0),
 				"requires_ad_view": row.get("requires_ad_view", 0),
+				"ad_gate_mid": row.get("ad_gate_mid", 0),
+				"ad_gate_end": row.get("ad_gate_end", 0),
+				"mid_gate_percent": row.get("mid_gate_percent", 50),
 				"validity_value": row["validity_value"],
 				"validity_unit": row["validity_unit"],
 				"max_slices_per_day": row.get("max_slices_per_day", 0),
@@ -409,6 +418,7 @@ def summary() -> dict[str, Any]:
 	)
 
 	snippe = frappe.get_single("Snippe Settings")
+	pesapal = frappe.get_single("PesaPal Settings")
 	branding = frappe.get_single("Hotspot Settings")
 
 	return {
@@ -443,6 +453,13 @@ def summary() -> dict[str, Any]:
 			"api_key": "set" if (snippe.get_password("api_key", raise_exception=False) or "") else "MISSING",
 			"webhook_url": snippe.webhook_url or "MISSING",
 			"auto_issue_voucher": cint(snippe.auto_issue_voucher),
+		},
+		"pesapal": {
+			"enabled": cint(pesapal.enabled),
+			"environment": pesapal.environment,
+			"credentials": "set" if (pesapal.get_password("consumer_key", raise_exception=False) or "") else "MISSING",
+			"ipn_id": pesapal.ipn_id or "MISSING",
+			"auto_issue_voucher": cint(pesapal.auto_issue_voucher),
 		},
 		"counts": {
 			"vouchers": frappe.db.count("Hotspot Voucher"),

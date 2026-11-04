@@ -8,13 +8,21 @@
   "title",
   "advertiser_email",
   "status",
+  "priority",
   "column_break_1",
   "ad_type",
   "video_file",
   "cta_url",
   "section_break_1",
+  "ad_placements",
+  "start_date",
+  "end_date",
+  "column_break_2",
   "views_limit",
-  "views_count"
+  "views_count",
+  "min_watch_seconds",
+  "section_break_2",
+  "cost_per_1000_views"
  ],
  "fields": [
   {
@@ -41,6 +49,16 @@
    "in_list_view": 1,
    "label": "Status",
    "options": "Pending Approval\nPending Payment\nActive\nPaused\nCompleted",
+   "reqd": 1
+  },
+  {
+   "default": "Normal",
+   "description": "Premium campaigns receive proportionally more impressions without starving lower-priority campaigns.",
+   "fieldname": "priority",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Priority",
+   "options": "Low\nNormal\nHigh",
    "reqd": 1
   },
   {
@@ -72,6 +90,31 @@
    "label": "Impressions and Limits"
   },
   {
+   "default": "All",
+   "description": "Where this ad is shown to guests on the free tier: pre-connect wall, the mid-session slice wall, and/or the end-of-session screen. 'All' serves every placement.",
+   "fieldname": "ad_placements",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Ad Placements",
+   "options": "All\nPre-connect\nMid-session\nEnd-of-session",
+   "reqd": 1
+  },
+  {
+   "fieldname": "start_date",
+   "fieldtype": "Date",
+   "label": "Campaign Start"
+  },
+  {
+   "description": "Views are paced evenly across the campaign window; leave blank to deliver as fast as demand allows.",
+   "fieldname": "end_date",
+   "fieldtype": "Date",
+   "label": "Campaign End"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
    "default": "1000",
    "fieldname": "views_limit",
    "fieldtype": "Int",
@@ -84,6 +127,24 @@
    "fieldtype": "Int",
    "label": "Views Count",
    "read_only": 1
+  },
+  {
+   "default": "10",
+   "description": "Seconds a guest must keep the ad playing before the free slice is granted. 0 disables verification.",
+   "fieldname": "min_watch_seconds",
+   "fieldtype": "Int",
+   "label": "Minimum Watch Seconds"
+  },
+  {
+   "fieldname": "section_break_2",
+   "fieldtype": "Section Break",
+   "label": "Billing"
+  },
+  {
+   "description": "For reporting against the advertiser's booking.",
+   "fieldname": "cost_per_1000_views",
+   "fieldtype": "Currency",
+   "label": "Cost per 1000 Views"
   }
  ],
  "grid_page_length": 50,

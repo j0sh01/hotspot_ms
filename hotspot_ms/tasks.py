@@ -15,6 +15,82 @@ def _to_mb(octets: float) -> float:
 	return round((flt(octets) / 1024 / 1024), 2)
 
 
+def _get_plan_safe(plan_name: str | None):
+	if not plan_name:
+		return None
+	try:
+		return frappe.get_doc("Hotspot Plan", plan_name)
+	except Exception:
+		return None
+
+
+def process_ad_gates() -> dict[str, int]:
+	"""Pause free sessions at the mid-session ad gate and expire stale transfers.
+
+	The session stays ``Open`` on purpose: the router is told to deauthorize the
+	client, and ``restore_active_access`` refuses to re-authorize it until
+	``complete_ad_gate`` records the ad.
+	"""
+	now = now_datetime()
+
+	expired_transfers = 0
+	for row in frappe.get_all(
+		"Hotspot Session Transfer",
+		filters={"status": "Pending", "expires_on": ["<", now]},
+		fields=["name"],
+		ignore_permissions=True,
+	):
+		frappe.db.set_value(
+			"Hotspot Session Transfer", row.name, "status", "Expired", update_modified=True
+		)
+		expired_transfers += 1
+
+	mid_gates = 0
+	rows = frappe.get_all(
+		"Hotspot Session",
+		filters={"session_status": "Open"},
+		fields=[
+			"name",
+			"session_id",
+			"voucher",
+			"gate_state",
+			"mid_ad_seen",
+			"mid_gate_due",
+			"mac_address",
+			"ip_address",
+		],
+		ignore_permissions=True,
+	)
+
+	for row in rows:
+		if not row.voucher or cint(row.mid_ad_seen):
+			continue
+		if not row.mid_gate_due or get_datetime(row.mid_gate_due) > now:
+			continue
+		if (row.gate_state or "") == "Mid Pending":
+			continue
+
+		voucher = frappe.get_doc("Hotspot Voucher", row.voucher)
+		plan_doc = _get_plan_safe(voucher.plan)
+		if not plan_doc or not cint(plan_doc.is_free) or not cint(plan_doc.ad_gate_mid):
+			continue
+
+		session = frappe.get_doc("Hotspot Session", row.name)
+		session.gate_state = "Mid Pending"
+		base = "Mid-session ad gate"
+		if session.mac_address or session.ip_address:
+			session.terminate_cause = f"{DEAUTH_PENDING_PREFIX}{base}"
+		else:
+			session.terminate_cause = base
+		session.save(ignore_permissions=True)
+		mid_gates += 1
+
+	if mid_gates or expired_transfers:
+		frappe.db.commit()
+
+	return {"mid_gates": mid_gates, "expired_transfers": expired_transfers}
+
+
 def close_expired_or_used_sessions() -> dict[str, int]:
 	"""
 	Close open sessions once the voucher expires or data quota is exhausted.
@@ -65,6 +141,19 @@ def close_expired_or_used_sessions() -> dict[str, int]:
 			session.terminate_cause = f"{DEAUTH_PENDING_PREFIX}{base_cause}"
 		else:
 			session.terminate_cause = base_cause
+
+		# A free plan with an end gate stays pending until the exit ad is
+		# watched, so the next free claim cannot skip it.
+		plan_doc = _get_plan_safe(voucher.plan)
+		end_gate_required = bool(
+			plan_doc
+			and cint(plan_doc.is_free)
+			and cint(plan_doc.ad_gate_end)
+			and not cint(session.end_ad_seen)
+		)
+		session.gate_state = "End Pending" if end_gate_required else "Complete"
+		if end_gate_required:
+			session.end_gate_due = session.end_gate_due or now
 		session.save(ignore_permissions=True)
 		closed += 1
 
@@ -132,6 +221,19 @@ def auto_activate_stuck_vouchers() -> dict[str, int]:
 			frappe.log_error(frappe.get_traceback(), "auto_activate_stuck_vouchers failed")
 
 	return {"auto_activated_vouchers": activated}
+
+
+def sync_pending_pesapal_payments() -> dict[str, int]:
+	"""
+	Re-confirm PesaPal payments that are still Pending locally.
+
+	PesaPal is only notified to us via IPN/callback; if the site was unreachable
+	or an IPN was missed, this job queries GetTransactionStatus for recent
+	Pending PesaPal transactions and applies vouchers/activation on success.
+	"""
+	from hotspot_ms.api.pesapal import poll_pending_payments
+
+	return poll_pending_payments()
 
 
 def _safe_int(value: Any) -> int:

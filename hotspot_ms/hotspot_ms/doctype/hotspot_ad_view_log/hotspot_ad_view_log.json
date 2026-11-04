@@ -6,6 +6,9 @@
  "engine": "InnoDB",
  "field_order": [
   "ad",
+  "session",
+  "placement",
+  "gate_stage",
   "viewer_mac",
   "viewer_ip",
   "viewed_on"
@@ -19,6 +22,27 @@
    "label": "Ad",
    "options": "Hotspot Ad",
    "reqd": 1
+  },
+  {
+   "fieldname": "session",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Session",
+   "options": "Hotspot Session"
+  },
+  {
+   "fieldname": "placement",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Placement",
+   "options": "\nPre-connect\nMid-session\nEnd-of-session"
+  },
+  {
+   "fieldname": "gate_stage",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Gate Stage",
+   "options": "\nStart\nMid\nEnd"
   },
   {
    "fieldname": "viewer_mac",

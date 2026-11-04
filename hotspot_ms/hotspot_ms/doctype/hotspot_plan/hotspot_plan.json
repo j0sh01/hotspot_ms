@@ -9,6 +9,9 @@
   "enabled",
   "is_free",
   "requires_ad_view",
+  "ad_gate_mid",
+  "ad_gate_end",
+  "mid_gate_percent",
   "column_break_1",
   "price",
   "currency",
@@ -51,10 +54,32 @@
   },
   {
    "default": "0",
-   "description": "When checked, users must watch a sponsor ad before claiming free access.",
+   "description": "When checked, users must watch a sponsor ad before free access is authorized.",
    "fieldname": "requires_ad_view",
    "fieldtype": "Check",
-   "label": "Requires Ad View"
+   "label": "Require Start Ad"
+  },
+  {
+   "default": "0",
+   "description": "Pause and deauthorize the free session partway through; the user watches an ad to resume.",
+   "fieldname": "ad_gate_mid",
+   "fieldtype": "Check",
+   "label": "Require Mid-session Ad"
+  },
+  {
+   "default": "0",
+   "description": "Show an exit ad when the free session ends, before the user can start another free session.",
+   "fieldname": "ad_gate_end",
+   "fieldtype": "Check",
+   "label": "Require End-of-session Ad"
+  },
+  {
+   "default": "50",
+   "depends_on": "eval:doc.ad_gate_mid == 1",
+   "description": "Percentage of the free session completed before the mid-session gate.",
+   "fieldname": "mid_gate_percent",
+   "fieldtype": "Int",
+   "label": "Mid-session Gate (%)"
   },
   {
    "fieldname": "column_break_1",

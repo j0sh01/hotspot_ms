@@ -121,6 +121,36 @@ Snippe setup:
 4. For payment/session create requests, send idempotency key (the API supports it).
 5. For `card` payments, include required billing fields: `address`, `city`, `state`, `postcode`, `country`.
 
+## 6b) PesaPal Payments (PesaPal API 3.0)
+
+- `/api/method/hotspot_ms.api.pesapal.get_pesapal_settings`
+- `/api/method/hotspot_ms.api.pesapal.create_pesapal_payment`
+- `/api/method/hotspot_ms.api.pesapal.sync_pesapal_payment_status`
+- `/api/method/hotspot_ms.api.pesapal.pesapal_ipn` (IPN receiver, GET or POST)
+- `/api/method/hotspot_ms.api.pesapal.pesapal_callback` (checkout redirect target)
+- `/api/method/hotspot_ms.api.pesapal.register_pesapal_ipn`
+- `/api/method/hotspot_ms.api.pesapal.get_pesapal_ipn_list`
+
+Setup:
+1. Open `PesaPal Settings` (single DocType).
+2. Pick `Environment` (Sandbox = `https://cybqa.pesapal.com/pesapalv3`, Live = `https://pay.pesapal.com/v3`; the base URL is auto-filled), set consumer key/secret, `enabled=1`.
+3. Click **PesaPal > Register IPN**. The returned `ipn_id` is stored on the settings and sent as `notification_id` with every order (it is also auto-registered on the first payment if missing). IPN URL defaults to:
+   - `https://<your-site>/api/method/hotspot_ms.api.pesapal.pesapal_ipn`
+4. Callback URL defaults to:
+   - `https://<your-site>/api/method/hotspot_ms.api.pesapal.pesapal_callback` (it confirms the status server-side, then redirects the customer straight to the openNDS logon URL so internet opens instantly; it falls back to `/hotspot/status` while the payment is still pending).
+5. Create payments with `hotspot_ms.api.pesapal.create_pesapal_payment` (guest) and redirect the customer to the returned `redirect_url`. At minimum pass `plan` and `phone_number` (or `email`) plus a `metadata_json` blob of openNDS params (`mac_address`, `ip_address`, `nas_device`, ...) so the IPN/callback flow can auto-issue the voucher and auto-activate access (including granting internet when the customer's browser never returns, via the stuck-voucher cron).
+6. PesaPal status codes map: `1 COMPLETED -> Successful`, `2 FAILED -> Failed`, `3 REVERSED -> Cancelled`, `0 INVALID -> Pending (still polled)`.
+
+### Idempotency (all payment providers)
+
+- `Idempotency Record` doctype stores one row per `idempotency_key` (unique): endpoint, request fingerprint, status (`In Progress` / `Completed` / `Failed`) and the cached response.
+- Clients pass an `idempotency_key` on `create_pesapal_payment` (reuses the key field already on `Payment Transaction`; Snippe passes its key to the provider too). Retries of the same key:
+  - return the original response while the payment is pending (`replayed: true`),
+  - are rejected with `IDEMPOTENCY_CONFLICT` if the payload differs or the key was used on another endpoint,
+  - receive `IDEMPOTENCY_IN_PROGRESS` while the first attempt is still running.
+- `Payment Transaction` lookup by `idempotency_key` is a second safety layer, and the status-apply routine is itself idempotent (no duplicate vouchers/re-activation).
+- Scheduled job `hotspot_ms.tasks.sync_pending_pesapal_payments` (every 5 minutes) re-confirms recent `Pending` PesaPal transactions in case an IPN was missed.
+
 ## 7) Session Expiry and Deauth Queue
 
 Scheduler task:

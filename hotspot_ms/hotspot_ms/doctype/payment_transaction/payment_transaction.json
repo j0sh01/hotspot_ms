@@ -28,6 +28,7 @@
   "provider_response_message",
   "webhook_event_id",
   "webhook_payload",
+  "metadata_json",
   "notes"
  ],
  "fields": [
@@ -80,7 +81,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Payment Type",
-   "options": "mobile\ncard\ndynamic-qr\nsession"
+   "options": "mobile\ncard\ndynamic-qr\nsession\npesapal"
   },
   {
    "fieldname": "idempotency_key",
@@ -112,7 +113,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Provider",
-   "options": "Snippe\nM-Pesa\nAirtel Money\nTigo Pesa\nHaloPesa\nBank\nCash"
+   "options": "PesaPal\nSnippe\nM-Pesa\nAirtel Money\nTigo Pesa\nHaloPesa\nBank\nCash"
   },
   {
    "fieldname": "section_break_2",
@@ -170,6 +171,12 @@
    "fieldname": "webhook_payload",
    "fieldtype": "Long Text",
    "label": "Webhook Payload"
+  },
+  {
+   "description": "Client request metadata (captive-portal MAC/IP, openNDS params, etc.) captured at payment creation.",
+   "fieldname": "metadata_json",
+   "fieldtype": "Long Text",
+   "label": "Request Metadata (JSON)"
   },
   {
    "fieldname": "notes",
