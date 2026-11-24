@@ -369,6 +369,10 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 		frappe.throw(f"Could not determine the portal host from portal_url: {portal_url}")
 
 	lan_ip, cidr_bits = _split_ipv4_cidr(doc.ip_address or "192.168.10.1")
+	# lan_prefix is the source of truth for new records. An explicit "/bits" in
+	# ip_address still wins, so records written before the split keep working.
+	if "/" not in (doc.ip_address or ""):
+		cidr_bits = cint(doc.get("lan_prefix")) or 22
 	gateway_port = cint(doc.opennds_gateway_port) or 2050
 	maintenance = cint(frappe.db.get_single_value("Hotspot Settings", "enable_maintenance_mode"))
 
@@ -380,6 +384,18 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 	# script detect it".
 	lan_mode = (doc.get("lan_mode") or "Wi-Fi only").strip()
 	lan_phy = (doc.get("lan_interface") or "").strip() or BRIDGE_NAME
+
+	# Blank WAN means "the interface holding the default route"; the script does
+	# the detection because only the router knows its own routing table.
+	wan_iface = (doc.get("wan_interface") or "").strip()
+
+	# The SSID defaults to the portal brand, which lives in Hotspot Settings and
+	# cannot be a static default on the DocType field.
+	wifi_ssid = (doc.get("wifi_ssid") or "").strip()
+	if not wifi_ssid or wifi_ssid == "portal_brand":
+		wifi_ssid = (
+			frappe.db.get_single_value("Hotspot Settings", "portal_brand") or ""
+		).strip() or "Hotspot"
 
 	# The provisioning host's SSH key, so ops keeps access after hardening.
 	# Failure is non-fatal: shared hosting has no key to ship.
@@ -414,7 +430,8 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 		usb_nic_kmods = "kmod-usb-net kmod-usb-net-asix kmod-usb-net-cdc-ncm"
 
 	replacements = {
-		"__WAN_IFACE__": "eth0",
+		"__LAN_MODE__": lan_mode,
+		"__WAN_IFACE__": wan_iface,
 		"__LAN_IFACE__": BRIDGE_NAME,
 		"__LAN_PHY__": lan_phy,
 		"__LAN_IP__": lan_ip,
@@ -425,9 +442,9 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 		"__DHCP_START__": str(cint(doc.get("dhcp_start")) or 10),
 		"__DHCP_LIMIT__": str(_dhcp_limit_from_prefix(cidr_bits, doc.get("dhcp_limit"))),
 		"__DHCP_LEASE__": (doc.get("dhcp_lease") or "2h").strip(),
-		"__WAN_IFACE_OVERRIDE__": (doc.get("wan_interface") or "").strip(),
+		"__WAN_IFACE_OVERRIDE__": wan_iface,
 		"__WIFI_ENABLED__": "1" if doc.get("wifi_enabled", 1) else "0",
-		"__WIFI_SSID__": (doc.get("wifi_ssid") or "portal_brand").strip() or "portal_brand",
+		"__WIFI_SSID__": wifi_ssid,
 		"__WIFI_CHANNEL__": str(cint(doc.get("wifi_channel")) or 6),
 		"__WIFI_COUNTRY__": (doc.get("wifi_country") or "TZ").strip() or "TZ",
 		"__WIFI_ENCRYPTION__": (doc.get("wifi_encryption") or "none").strip() or "none",

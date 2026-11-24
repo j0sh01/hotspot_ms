@@ -21,13 +21,29 @@ class NasDevice(Document):
 			self.opennds_fas_key = _random_key(24)
 		if not (self.lan_mode or "").strip():
 			self.lan_mode = "Wi-Fi only"
+
+		# Old records may still carry "10.10.0.1/22" in ip_address. Keep the
+		# field a plain IP and move the prefix where the script reads it.
+		address = (self.ip_address or "").strip()
+		if "/" in address:
+			ip, _, bits = address.partition("/")
+			self.ip_address = ip.strip()
+			if bits.strip().isdigit():
+				self.lan_prefix = int(bits)
 		self.lan_prefix = int(self.lan_prefix or 22)
+		if not 8 <= self.lan_prefix <= 30:
+			frappe.throw("LAN prefix must be between 8 and 30.")
+
 		if not (self.dhcp_lease or "").strip():
 			self.dhcp_lease = "2h"
 		if not (self.wifi_country or "").strip():
 			self.wifi_country = "TZ"
-		if not (self.wifi_ssid or "").strip():
-			self.wifi_ssid = "portal_brand"
+		if not (self.wifi_ssid or "").strip() or self.wifi_ssid == "portal_brand":
+			# The SSID defaults to the portal brand, which is a setting, not a
+			# constant - so it cannot be a static DocType default.
+			self.wifi_ssid = (
+				frappe.db.get_single_value("Hotspot Settings", "portal_brand") or ""
+			).strip() or "Hotspot"
 
 
 def _random_key(length: int = 24) -> str:
@@ -110,11 +126,14 @@ def get_provisioning_command(name: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True)
-def download_provisioning_script(name: str, token: str | None = None):
-	"""Serve the setup script to a router that holds a valid enrollment token.
+def download_provisioning_script(name: str, token: str | None = None, secret: str | None = None):
+	"""Serve the setup script to a router.
 
-	The token is single-use and expires after 30 minutes; the shared secret is
-	no longer accepted in the URL.
+	The supported path is a single-use enrollment token that expires after 30
+	minutes. `secret` is the pre-token contract, kept working - and marked as
+	deprecated - only so a router provisioned before the token existed can still
+	be re-fetched. Rotating the shared secret retires that path, which is the
+	reason the ticket says to re-provision right after rotating.
 	"""
 	if not frappe.db.exists("Nas Device", name):
 		frappe.local.response["http_status_code"] = 404
@@ -125,19 +144,43 @@ def download_provisioning_script(name: str, token: str | None = None):
 		frappe.local.response["http_status_code"] = 409
 		return "NAS Device has no shared secret configured"
 
-	if not provision.consume_enrollment_token(token, doc.name):
+	if token:
+		authorized = provision.consume_enrollment_token(token, doc.name)
+		deprecated = False
+	elif secret:
+		# Deprecated: a long-lived secret in a URL leaks through logs and shell
+		# history. Kept for compatibility, never offered by the UI.
+		authorized = hmac.compare_digest(secret, _get_doc_secret(doc))
+		deprecated = authorized
+	else:
+		authorized = False
+		deprecated = False
+
+	if not authorized:
 		_audit_download(name, ok=False)
 		frappe.local.response["http_status_code"] = 403
 		return "Unauthorized"
 
-	_audit_download(name, ok=True)
+	_audit_download(name, ok=True, deprecated=deprecated)
+	if deprecated:
+		frappe.logger("hotspot_ms").warning(
+			f"deprecated secret-based script download for {name}; "
+			"re-provision from the Nas Device record to switch to enrollment tokens"
+		)
+
 	frappe.response["type"] = "text"
 	frappe.response["content_type"] = "text/plain"
 	return provision.render_router_setup_script(name).get("script", "")
 
 
-def _audit_download(name: str, ok: bool) -> None:
+def _audit_download(name: str, ok: bool, deprecated: bool = False) -> None:
 	"""Record who fetched a script; never record the token or the secret."""
+	if not ok:
+		content = "Provisioning script download rejected (invalid, expired or used token)"
+	elif deprecated:
+		content = "Provisioning script downloaded with the deprecated secret URL"
+	else:
+		content = "Provisioning script downloaded"
 	try:
 		frappe.get_doc(
 			{
@@ -145,16 +188,13 @@ def _audit_download(name: str, ok: bool) -> None:
 				"comment_type": "Info",
 				"reference_doctype": "Nas Device",
 				"reference_name": name,
-				"content": (
-					"Provisioning script downloaded"
-					if ok
-					else "Provisioning script download rejected (invalid or used token)"
-				),
+				"content": content,
 			}
 		).insert(ignore_permissions=True)
 	except Exception:
 		frappe.logger("hotspot_ms").info(
-			f"provisioning download for {name} ok={ok} by {frappe.session.user}"
+			f"provisioning download for {name} ok={ok} deprecated={deprecated} "
+			f"by {frappe.session.user}"
 		)
 
 

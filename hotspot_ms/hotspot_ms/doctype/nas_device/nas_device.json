@@ -82,13 +82,15 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "LAN Mode",
-   "options": "Dedicated NIC\nWi-Fi only\nOne-armed bench"
+   "options": "Dedicated NIC\nWi-Fi only\nOne-armed (bench)",
+   "default": "Wi-Fi only"
   },
   {
-   "description": "Dedicated NIC only. Blank = autodetect; never the WAN interface.",
+   "description": "Blank = autodetect the single spare ethernet port. The WAN port is never used.",
    "fieldname": "lan_interface",
    "fieldtype": "Data",
-   "label": "LAN Interface"
+   "label": "LAN Interface",
+   "depends_on": "eval:doc.lan_mode==\"Dedicated NIC\""
   },
   {
    "default": "22",
@@ -103,7 +105,7 @@
    "label": "DHCP Start"
   },
   {
-   "description": "Blank = computed from the LAN prefix, max 1000",
+   "description": "Blank = computed from the prefix, capped at 1000 leases.",
    "fieldname": "dhcp_limit",
    "fieldtype": "Int",
    "label": "DHCP Limit"
@@ -132,41 +134,48 @@
    "label": "Wi-Fi Enabled"
   },
   {
-   "default": "portal_brand",
+   "default": "",
    "fieldname": "wifi_ssid",
    "fieldtype": "Data",
-   "label": "Wi-Fi SSID"
+   "label": "Wi-Fi SSID",
+   "description": "Defaults to the portal brand from Hotspot Settings.",
+   "depends_on": "eval:doc.wifi_enabled==1"
   },
   {
    "default": "6",
    "fieldname": "wifi_channel",
    "fieldtype": "Int",
-   "label": "Wi-Fi Channel"
+   "label": "Wi-Fi Channel",
+   "depends_on": "eval:doc.wifi_enabled==1"
   },
   {
    "default": "TZ",
    "fieldname": "wifi_country",
    "fieldtype": "Data",
-   "label": "Wi-Fi Country"
+   "label": "Wi-Fi Country",
+   "depends_on": "eval:doc.wifi_enabled==1"
   },
   {
    "default": "none",
    "fieldname": "wifi_encryption",
    "fieldtype": "Select",
    "label": "Wi-Fi Encryption",
-   "options": "none\npsk2"
+   "options": "none\npsk2",
+   "depends_on": "eval:doc.wifi_enabled==1"
   },
   {
    "description": "Only used with psk2",
    "fieldname": "wifi_key",
    "fieldtype": "Password",
-   "label": "Wi-Fi Key"
+   "label": "Wi-Fi Key",
+   "depends_on": "eval:doc.wifi_enabled==1 && doc.wifi_encryption==\"psk2\""
   },
   {
    "default": "1",
    "fieldname": "wifi_client_isolation",
    "fieldtype": "Check",
-   "label": "Wi-Fi Client Isolation"
+   "label": "Wi-Fi Client Isolation",
+   "depends_on": "eval:doc.wifi_enabled==1"
   },
   {
    "fieldname": "column_break_status",
