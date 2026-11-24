@@ -65,6 +65,18 @@ frappe.query_reports["Voucher Sales Report"] = {
 			reqd: 1,
 		},
 		{
+			fieldname: "batch",
+			label: __("Batch"),
+			fieldtype: "Link",
+			options: "Voucher Batch",
+		},
+		{
+			fieldname: "customer",
+			label: __("Customer"),
+			fieldtype: "Link",
+			options: "Hotspot Customer",
+		},
+		{
 			fieldname: "plan",
 			label: __("Plan"),
 			fieldtype: "Link",

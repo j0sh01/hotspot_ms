@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import math
 import random
 import secrets
@@ -947,6 +948,23 @@ def _default_opennds_authdir() -> str:
     return "opennds_auth"
 
 
+def _check_voucher_only_mode() -> None:
+    """Reject payment creation while the portal runs in voucher-only mode.
+
+    The gateway logic (Snippe/PesaPal create endpoints) is untouched - only the
+    two create_*_payment entry points refuse to start when the site has switched
+    to voucher-only mode. The message is clear and in the user's language.
+    """
+    try:
+        settings = frappe.get_single("Hotspot Settings")
+    except Exception:
+        return
+    if cint(settings.voucher_only_mode):
+        frappe.throw(
+            _("This portal is in voucher-only mode. Buy a voucher from the support number on the login page.")
+        )
+
+
 @frappe.whitelist()
 def generate_voucher_from_sms_payment(
     amount: int | str,
@@ -1039,6 +1057,38 @@ def generate_voucher_from_sms_payment(
         amount=amount,
         phone_number=phone_number,
     )
+
+
+@frappe.whitelist(allow_guest=True)
+def report_provision_result(
+    nas_identifier: str | None = None,
+    secret: str | None = None,
+    result: str | None = None,
+    agent_version: str | None = None,
+) -> dict[str, Any]:
+    """Called by the provisioning script once its self-checks finish.
+
+    Authenticated with the NAS shared secret, like the other router endpoints.
+    Stores the outcome on the Nas Device so the form can show what happened and
+    when the box was last provisioned.
+    """
+    nas_doc, error = _validate_nas_access(nas_identifier, secret)
+    if error:
+        return error
+
+    try:
+        parsed = json.loads(result) if result else {}
+    except Exception:
+        parsed = {"raw": (result or "")[:4000]}
+
+    nas_doc.provision_result = frappe.as_json(parsed)[:4000]
+    nas_doc.last_provisioned_on = now_datetime()
+    if agent_version:
+        nas_doc.agent_version = (agent_version or "")[:140]
+    nas_doc.save(ignore_permissions=True)
+    frappe.db.commit()
+
+    return _success("Provision result recorded", nas_device=nas_doc.name)
 
 
 @frappe.whitelist(allow_guest=True)

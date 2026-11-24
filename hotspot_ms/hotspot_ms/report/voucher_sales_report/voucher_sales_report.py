@@ -1,24 +1,38 @@
 import frappe
 from frappe import _
-from frappe.utils import getdate, date_diff, add_days, flt
+from frappe.utils import getdate, date_diff, add_days, flt, nowdate
+
+# The report base is the moment a voucher is activated, so a freshly generated
+# voucher counts as revenue the same day it is created. The batch and customer
+# filters are optional.
 
 
 def execute(filters=None):
     filters = filters or {}
     from_date = getdate(filters.get("from_date"))
     to_date = getdate(filters.get("to_date"))
+    batch_filter = filters.get("batch")
+    customer_filter = filters.get("customer")
     plan_filter = filters.get("plan")
     include_complimentary = filters.get("include_complimentary")
 
     # ── Build WHERE clause ──────────────────────────────────────────────────────
     conditions = [
-        "v.generated_on >= %(from_date)s",
-        "v.generated_on < %(to_date_exclusive)s",
+        "v.activated_on >= %(from_date)s",
+        "v.activated_on < %(to_date_exclusive)s",
     ]
     query_params = {
         "from_date": from_date,
         "to_date_exclusive": add_days(to_date, 1),
     }
+
+    if batch_filter:
+        conditions.append("v.batch = %(batch)s")
+        query_params["batch"] = batch_filter
+
+    if customer_filter:
+        conditions.append("v.customer = %(customer)s")
+        query_params["customer"] = customer_filter
 
     if plan_filter:
         conditions.append("v.plan = %(plan)s")
@@ -27,7 +41,7 @@ def execute(filters=None):
     if not include_complimentary:
         conditions.append("IFNULL(v.is_complimentary, 0) = 0")
 
-    # Always exclude Blocked vouchers
+    # Always exclude Blocked vouchers - a blocked code is never a sale.
     conditions.append("v.status != 'Blocked'")
 
     where = " AND ".join(conditions)
@@ -36,14 +50,16 @@ def execute(filters=None):
     rows = frappe.db.sql(
         f"""
         SELECT
-            DATE(v.generated_on)    AS date,
+            DATE(v.activated_on)    AS date,
+            v.batch,
+            v.customer,
             v.plan,
             COUNT(v.name)           AS total_vouchers,
             SUM(IFNULL(p.price, 0)) AS total_revenue
         FROM `tabHotspot Voucher` v
         LEFT JOIN `tabHotspot Plan` p ON p.name = v.plan
         WHERE {where}
-        GROUP BY DATE(v.generated_on), v.plan
+        GROUP BY DATE(v.activated_on), v.batch, v.customer, v.plan
         ORDER BY date DESC, v.plan ASC
         """,
         query_params,
@@ -51,7 +67,8 @@ def execute(filters=None):
     )
 
     # ── Compute KPI summary values ──────────────────────────────────────────────
-    # Every voucher generated = a sale. Revenue = sum of all plan prices.
+    # Every voucher activated = a sale. Revenue = sum of all plan prices at
+    # activation time, so a voucher generated today is revenue today.
     total_vouchers = sum(r.total_vouchers for r in rows)
     total_revenue = sum(flt(r.total_revenue) for r in rows)
     days_in_range = max(date_diff(to_date, from_date) + 1, 1)
@@ -60,7 +77,7 @@ def execute(filters=None):
     report_summary = [
         {
             "value": total_vouchers,
-            "label": _("Total Vouchers Sold"),
+            "label": _("Total Vouchers Activated"),
             "datatype": "Int",
             "indicator": "blue",
         },
@@ -78,44 +95,25 @@ def execute(filters=None):
         },
     ]
 
-    # ── Build line chart (vouchers generated per day) ───────────────────────────
-    date_counts = {}
-    date_revenue = {}
-    current = from_date
-    while current <= to_date:
-        date_counts[str(current)] = 0
-        date_revenue[str(current)] = 0
-        current = add_days(current, 1)
-
-    for r in rows:
-        key = str(r.date)
-        if key in date_counts:
-            date_counts[key] += r.total_vouchers
-            date_revenue[key] += flt(r.total_revenue)
-
-    chart = {
-        "data": {
-            "labels": list(date_counts.keys()),
-            "datasets": [
-                {
-                    "name": _("Revenue (TSh)"),
-                    "values": list(date_revenue.values()),
-                }
-            ],
-        },
-        "type": "line",
-        "lineOptions": {"regionFill": 1},
-        "axisOptions": {"xIsSeries": True},
-        "title": _("Daily Revenue Trend"),
-    }
-
     # ── Columns ──────────────────────────────────────────────────────────────────
     columns = [
         {
             "fieldname": "date",
             "label": _("Date"),
             "fieldtype": "Date",
-            "width": 130,
+            "width": 110,
+        },
+        {
+            "fieldname": "batch",
+            "label": _("Batch"),
+            "fieldtype": "Data",
+            "width": 160,
+        },
+        {
+            "fieldname": "customer",
+            "label": _("Customer"),
+            "fieldtype": "Data",
+            "width": 200,
         },
         {
             "fieldname": "plan",
@@ -126,13 +124,13 @@ def execute(filters=None):
         },
         {
             "fieldname": "total_vouchers",
-            "label": _("Total Vouchers"),
+            "label": _("Vouchers Activated"),
             "fieldtype": "Int",
             "width": 150,
         },
         {
             "fieldname": "total_revenue",
-            "label": _("Total Revenue (TSh)"),
+            "label": _("Revenue (TSh)"),
             "fieldtype": "Currency",
             "width": 180,
         },
@@ -142,6 +140,8 @@ def execute(filters=None):
     data = [
         {
             "date": r.date,
+            "batch": r.batch or "",
+            "customer": r.customer or "",
             "plan": r.plan,
             "total_vouchers": r.total_vouchers,
             "total_revenue": r.total_revenue,
@@ -153,10 +153,12 @@ def execute(filters=None):
     if data:
         data.append({
             "date": _("TOTAL"),
+            "batch": "",
+            "customer": "",
             "plan": "",
             "total_vouchers": total_vouchers,
             "total_revenue": total_revenue,
             "bold": 1,
         })
 
-    return columns, data, None, chart, report_summary
+    return columns, data, None, None, report_summary

@@ -49,37 +49,38 @@ If you are building your own router using an x86/64 Mini-PC instead of an off-th
    - **Short Name / Device Name**: Give it a recognizable name (e.g., `OpenWrt-Branch-1`).
    - **IP Address**: Leave the default `192.168.10.254` (or enter your router's specific LAN IP).
    - **NAS Type**: Select `OpenWrt`.
-   - **Shared Secret**: Enter a strong, random password (this secures the API calls between the router and the cloud).
-4. Save the document.
-5. Click the **Generate FAS Key** button. This creates the cryptographic token used by OpenNDS to authenticate users.
+   - **Router setup**: pick the LAN mode (`Wi-Fi only` on a single-NIC router,
+     `Dedicated NIC` for a separate guest port) and set the Wi-Fi name.
+4. Save the document. **Shared Secret** and **openNDS FAS Key** are generated
+   automatically if empty; **Rotate Secrets** replaces both later.
 
 **Step 2: Deploy to the Router**
-1. On the saved `Nas Device` record, click the **Generate Provisioning Script** button.
-2. A custom One-Liner Bootstrapper command will appear. It looks like this:
-
-```bash
-wget --no-check-certificate -qO- "https://<your-site>/api/method/hotspot_ms...download_provisioning_script?name=<Nas_Name>&secret=<Secret>" | sh
-```
-
+1. On the saved `Nas Device` record fill the **Router setup** section (LAN mode, prefix, Wi-Fi). See [`docs/router-setup.md`](docs/router-setup.md).
+2. Click **Copy Provisioning Command**. Two commands are offered:
+   - **Download command** (default): downloads the script to `/tmp`, prints its
+     SHA-256, and stops so you can review it, then run the printed command.
+   - **Shortcut**: `wget -qO- … | sh` in one step.
 3. Connect to your OpenWrt router via SSH (e.g., `ssh root@192.168.1.1`).
 4. Paste the command and hit Enter.
 
-The bootstrapper will automatically:
-- Install all required USB network drivers
-- Configure your LAN IP address
-- Setup and configure OpenNDS (FAS settings, whitelist ports)
-- Install custom worker scripts (`hotspot_restore_active_clients`, `hotspot_deauth_worker`, `hotspot_sync_session_usage`)
-- Apply **Advanced Anti-Tethering** and **Proxy Blocking** firewall rules
-- Restart all necessary services
+The command carries a short-lived (30 min), single-use enrollment token — the
+shared secret and the FAS key are delivered inside the script over HTTPS, never
+in a URL. The script verifies the server certificate; do not add
+`--no-check-certificate`.
+
+The script will automatically:
+- Back up the current config with `sysupgrade -b`
+- Install the USB NIC drivers it needs (Dedicated NIC mode only)
+- Configure the guest LAN address, DHCP pool and lease
+- Configure the guest Wi-Fi AP (or leave the radio alone in Wi-Fi-only setups)
+- Set up openNDS (FAS settings, portal IPv4, walled garden)
+- Deploy the agent and its self-checks
+- Report the result back to the Nas Device record
+
+It is idempotent: running it again issues the same configuration. Use
+`--dry-run` to see the plan without changing anything.
 
 Your router is now fully provisioned and ready to serve the captive portal!
-
-> **Hardware Note:** If you are using a custom device with a USB ethernet adapter (like a Mini-PC), ensure your interfaces are assigned correctly (e.g., WAN to `eth0` and LAN to `eth1`) before running the provisioning script:
-> ```sh
-> uci set network.lan.device='eth1'
-> uci commit network
-> /etc/init.d/network restart
-> ```
 
 ## 3) Frappe DocTypes Used in This Integration
 

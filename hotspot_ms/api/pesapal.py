@@ -430,6 +430,13 @@ def get_pesapal_ipn_list() -> dict[str, Any]:
 	return _ok("Registered IPN URLs fetched", ipn_list=body if isinstance(body, list) else [])
 
 
+def _check_voucher_only() -> None:
+	"""Refuse to start a payment when the portal runs in voucher-only mode."""
+	from hotspot_ms.api.portal import _check_voucher_only_mode
+
+	_check_voucher_only_mode()
+
+
 @frappe.whitelist(allow_guest=True)
 def create_pesapal_payment(
 	plan: str,
@@ -454,6 +461,8 @@ def create_pesapal_payment(
 	first attempt time out and retrying) never creates a second PesaPal order —
 	the stored response is replayed instead.
 	"""
+	_check_voucher_only()
+
 	settings, error = _get_settings(require_enabled=True, require_credentials=True)
 	if error:
 		return error

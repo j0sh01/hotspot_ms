@@ -1,5 +1,11 @@
 # OpenNDS Direct Remote FAS Integration Guide
 
+> **Setup is now one command.** Use **Copy Provisioning Command** on the Nas
+> Device record instead of editing UCI by hand — see
+> [`docs/router-setup.md`](docs/router-setup.md). This page stays as a reference
+> for what the generated script configures and for troubleshooting a router that
+> was provisioned before the one-command flow existed.
+
 ## Direct Remote FAS Architecture
 
 OpenNDS (Forwarding Authentication Service) allows OpenWrt routers to redirect unauthenticated Wi-Fi / LAN clients directly to your secure cloud-hosted Frappe portal (`https://your-domain.com/hotspot/login`).

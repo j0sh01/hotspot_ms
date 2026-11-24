@@ -13,6 +13,16 @@ from frappe.utils import flt
 
 
 class VoucherBatch(Document):
+	def validate(self):
+		code = (self.batch_code or "").strip()
+		if len(code) > 24:
+			frappe.throw(
+				_(
+					"Batch Code must be 24 characters or fewer so voucher codes "
+					"(PREFIX-XXXXXXXX) fit the 24-character portal input."
+				)
+			)
+
 	def generate_vouchers(self) -> int:
 		if not self.plan:
 			frappe.throw(_("Please select a Plan before generating vouchers."))
@@ -22,7 +32,7 @@ class VoucherBatch(Document):
 			frappe.throw(_("All vouchers for this batch are already generated."))
 
 		plan = frappe.get_doc("Hotspot Plan", self.plan)
-		expires_on = self.expires_on
+		expires_on = _batch_expiry_datetime(self.expires_on)
 		prefix = (self.batch_code or "HS").replace(" ", "").upper()
 		created = 0
 
@@ -44,6 +54,17 @@ class VoucherBatch(Document):
 		self.save(ignore_permissions=True)
 		frappe.db.commit()
 		return created
+
+
+def _batch_expiry_datetime(value):
+	"""A Voucher Batch hard end date is a date; vouchers stay usable through the
+	end of that day, so the copied value is 23:59:59, never midnight."""
+	if not value:
+		return None
+	from frappe.utils import get_datetime
+
+	expiry = get_datetime(value)
+	return expiry.replace(hour=23, minute=59, second=59, microsecond=0)
 
 
 def _build_unique_voucher_code(prefix: str) -> str:

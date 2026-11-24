@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import secrets
 import string
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -84,6 +86,57 @@ def _netmask(bits: int) -> str:
 		return "0.0.0.0"
 	mask = (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF
 	return ".".join(str((mask >> shift) & 0xFF) for shift in (24, 16, 8, 0))
+
+
+_ENROLLMENT_TTL_SECONDS = 30 * 60
+_ENROLLMENT_CACHE_PREFIX = "hotspot_enrollment:"
+
+
+def _enrollment_token_hash(token: str) -> str:
+	"""SHA-256 of the raw token - only the hash is stored, so a leaked cache
+	entry or log line cannot be replayed."""
+	return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_enrollment_token(nas_name: str) -> str:
+	"""Mint a short-lived (30 min), single-use enrollment token for a NAS.
+
+	The token appears only in the copy-paste command; the server keeps its hash
+	in the shared cache, so every worker can verify the download.
+	"""
+	raw = secrets.token_urlsafe(32)
+	digest = _enrollment_token_hash(raw)
+	frappe.cache().set_value(
+		f"{_ENROLLMENT_CACHE_PREFIX}{digest}",
+		{"nas": nas_name, "issued_at": int(time.time())},
+		expires_in_sec=_ENROLLMENT_TTL_SECONDS,
+	)
+	return raw
+
+
+def consume_enrollment_token(token: str | None, nas_name: str) -> bool:
+	"""Verify and burn an enrollment token. True on the first valid use."""
+	if not token:
+		return False
+	cache_key = f"{_ENROLLMENT_CACHE_PREFIX}{_enrollment_token_hash(token)}"
+	entry = frappe.cache().get_value(cache_key)
+	if not entry or entry.get("nas") != nas_name:
+		return False
+	frappe.cache().delete_value(cache_key)
+	return True
+
+
+def enrollment_token_ttl_seconds() -> int:
+	return _ENROLLMENT_TTL_SECONDS
+
+
+def _dhcp_limit_from_prefix(prefix: int, explicit: Any) -> int:
+	"""DHCP pool size. Blank means "computed from the prefix", capped at 1000."""
+	if explicit:
+		return min(max(cint(explicit), 1), 1000)
+	if not 8 <= int(prefix or 0) <= 30:
+		return 100
+	return max(1, min((2 ** (32 - int(prefix))) - 2, 1000))
 
 
 def _random_key(length: int = 16) -> str:
@@ -322,9 +375,11 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 	setup = _read_script("openwrt_setup.sh")
 	agent = _read_script("hotspot_agent.sh")
 
-	# The guest LAN can sit on a dedicated NIC (eth1) or, on single-NIC boxes, on
-	# the same wire as WAN. The script autodetects unless the operator pins it.
-	lan_phy = (doc.lan_interface or "eth1").strip()
+	# The guest LAN can sit on a dedicated NIC, on the existing bridge (Wi-Fi
+	# only), or on the same wire as WAN (one-armed bench). Blank means "let the
+	# script detect it".
+	lan_mode = (doc.get("lan_mode") or "Wi-Fi only").strip()
+	lan_phy = (doc.get("lan_interface") or "").strip() or BRIDGE_NAME
 
 	# The provisioning host's SSH key, so ops keeps access after hardening.
 	# Failure is non-fatal: shared hosting has no key to ship.
@@ -341,16 +396,45 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 		except Exception:
 			ssh_pubkey = ""
 
+	# Payment-provider hostnames for the walled garden, built server-side from
+	# Hotspot Settings so they never come from a URL.
+	payment_hosts = ""
+	try:
+		gateway = frappe.get_single("Hotspot Settings")
+		if gateway.payment_provider == "PesaPal":
+			payment_hosts = "pay.pesapal.com"
+		elif gateway.payment_provider == "Snippe":
+			payment_hosts = "api.snippe.sh"
+	except Exception:
+		payment_hosts = ""
+
+	# USB NIC kernel modules only make sense for a dedicated guest port.
+	usb_nic_kmods = ""
+	if lan_mode == "Dedicated NIC":
+		usb_nic_kmods = "kmod-usb-net kmod-usb-net-asix kmod-usb-net-cdc-ncm"
+
 	replacements = {
 		"__WAN_IFACE__": "eth0",
 		"__LAN_IFACE__": BRIDGE_NAME,
 		"__LAN_PHY__": lan_phy,
 		"__LAN_IP__": lan_ip,
 		"__LAN_CIDR__": f"{lan_ip}/{cidr_bits}",
+		"__LAN_PREFIX__": str(cidr_bits),
 		"__LAN_NETMASK__": _netmask(cidr_bits),
 		"__LAN_CIDR_BITS__": str(cidr_bits),
-		"__DHCP_START__": "100",
-		"__DHCP_LIMIT__": "150",
+		"__DHCP_START__": str(cint(doc.get("dhcp_start")) or 10),
+		"__DHCP_LIMIT__": str(_dhcp_limit_from_prefix(cidr_bits, doc.get("dhcp_limit"))),
+		"__DHCP_LEASE__": (doc.get("dhcp_lease") or "2h").strip(),
+		"__WAN_IFACE_OVERRIDE__": (doc.get("wan_interface") or "").strip(),
+		"__WIFI_ENABLED__": "1" if doc.get("wifi_enabled", 1) else "0",
+		"__WIFI_SSID__": (doc.get("wifi_ssid") or "portal_brand").strip() or "portal_brand",
+		"__WIFI_CHANNEL__": str(cint(doc.get("wifi_channel")) or 6),
+		"__WIFI_COUNTRY__": (doc.get("wifi_country") or "TZ").strip() or "TZ",
+		"__WIFI_ENCRYPTION__": (doc.get("wifi_encryption") or "none").strip() or "none",
+		"__WIFI_KEY__": (doc.get("wifi_key") or "").strip(),
+		"__WIFI_CLIENT_ISOLATION__": "1" if doc.get("wifi_client_isolation", 1) else "0",
+		"__USB_NIC_KMODS__": usb_nic_kmods,
+		"__PAYMENT_HOSTS__": payment_hosts,
 		"__PORTAL_URL__": portal_url,
 		"__PORTAL_HOST__": portal_host,
 		"__PORTAL_PORT__": str(portal_port),

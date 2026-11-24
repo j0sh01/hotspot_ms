@@ -49,22 +49,15 @@ die() {
 	exit 1
 }
 
+# BusyBox-safe and fast. Inputs are MACs, IPs and compact JSON, which contain no
+# reserved characters except a handful, and spawning a process per character
+# made every sync cycle crawl on big client lists. The value travels through
+# printf (never an awk -v assignment, which re-interprets backslashes),
+# and only characters that form decoding would mangle are escaped - everything
+# else ({}":, etc.) passes through form-urlencoded bodies untouched.
 urlencode() {
-	# BusyBox-safe and fast. Inputs are MACs, IPs and compact JSON, which
-	# contain no reserved characters except a handful - and spawning a process
-	# per character made every sync cycle crawl on big client lists.
-	# Escape only what form decoding would otherwise mangle: everything else
-	# ({}":, etc.) passes through form-urlencoded bodies untouched.
-	awk -v s="$1" 'BEGIN {
-		gsub(/%/, "%25", s)
-		gsub(/&/, "%26", s)
-		gsub(/=/, "%3D", s)
-		gsub(/\+/, "%2B", s)
-		gsub(/#/, "%23", s)
-		gsub(/\047/, "%27", s)
-		gsub(/ /, "%20", s)
-		printf "%s", s
-	}'
+	printf '%s' "$1" | sed -e 's|%|%25|g' -e 's|&|%26|g' -e 's|=|%3D|g' \
+		-e 's|+|%2B|g' -e 's|#|%23|g' -e "s|'|%27|g" -e 's| |%20|g'
 }
 
 jsonfield() {

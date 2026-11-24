@@ -9,7 +9,25 @@
   "enabled",
   "column_break_1",
   "ip_address",
+  "lan_mode",
   "lan_interface",
+  "lan_prefix",
+  "dhcp_start",
+  "dhcp_limit",
+  "dhcp_lease",
+  "wan_interface",
+  "section_break_router",
+  "wifi_enabled",
+  "wifi_ssid",
+  "wifi_channel",
+  "wifi_country",
+  "wifi_encryption",
+  "wifi_key",
+  "wifi_client_isolation",
+  "column_break_status",
+  "last_provisioned_on",
+  "provision_result",
+  "agent_version",
   "vpn_ip_address",
   "nas_type",
   "status",
@@ -60,11 +78,117 @@
    "reqd": 1
   },
   {
-   "default": "eth1",
-   "description": "Physical NIC the guest network is built on (usually a USB ethernet adapter). Never set this to the WAN interface.",
+   "fieldname": "lan_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "LAN Mode",
+   "options": "Dedicated NIC\nWi-Fi only\nOne-armed bench"
+  },
+  {
+   "description": "Dedicated NIC only. Blank = autodetect; never the WAN interface.",
    "fieldname": "lan_interface",
    "fieldtype": "Data",
-   "label": "Guest LAN Interface"
+   "label": "LAN Interface"
+  },
+  {
+   "default": "22",
+   "fieldname": "lan_prefix",
+   "fieldtype": "Int",
+   "label": "LAN Prefix (CIDR)"
+  },
+  {
+   "default": "10",
+   "fieldname": "dhcp_start",
+   "fieldtype": "Int",
+   "label": "DHCP Start"
+  },
+  {
+   "description": "Blank = computed from the LAN prefix, max 1000",
+   "fieldname": "dhcp_limit",
+   "fieldtype": "Int",
+   "label": "DHCP Limit"
+  },
+  {
+   "default": "2h",
+   "fieldname": "dhcp_lease",
+   "fieldtype": "Data",
+   "label": "DHCP Lease"
+  },
+  {
+   "description": "Blank = default route",
+   "fieldname": "wan_interface",
+   "fieldtype": "Data",
+   "label": "WAN Interface"
+  },
+  {
+   "fieldname": "section_break_router",
+   "fieldtype": "Section Break",
+   "label": "Router Setup"
+  },
+  {
+   "default": "1",
+   "fieldname": "wifi_enabled",
+   "fieldtype": "Check",
+   "label": "Wi-Fi Enabled"
+  },
+  {
+   "default": "portal_brand",
+   "fieldname": "wifi_ssid",
+   "fieldtype": "Data",
+   "label": "Wi-Fi SSID"
+  },
+  {
+   "default": "6",
+   "fieldname": "wifi_channel",
+   "fieldtype": "Int",
+   "label": "Wi-Fi Channel"
+  },
+  {
+   "default": "TZ",
+   "fieldname": "wifi_country",
+   "fieldtype": "Data",
+   "label": "Wi-Fi Country"
+  },
+  {
+   "default": "none",
+   "fieldname": "wifi_encryption",
+   "fieldtype": "Select",
+   "label": "Wi-Fi Encryption",
+   "options": "none\npsk2"
+  },
+  {
+   "description": "Only used with psk2",
+   "fieldname": "wifi_key",
+   "fieldtype": "Password",
+   "label": "Wi-Fi Key"
+  },
+  {
+   "default": "1",
+   "fieldname": "wifi_client_isolation",
+   "fieldtype": "Check",
+   "label": "Wi-Fi Client Isolation"
+  },
+  {
+   "fieldname": "column_break_status",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_provisioned_on",
+   "fieldtype": "Datetime",
+   "label": "Last Provisioned On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "provision_result",
+   "fieldtype": "Small Text",
+   "label": "Provision Result",
+   "read_only": 1
+  },
+  {
+   "fieldname": "agent_version",
+   "fieldtype": "Data",
+   "label": "Agent Version",
+   "read_only": 1
   },
   {
    "default": "OpenWrt",

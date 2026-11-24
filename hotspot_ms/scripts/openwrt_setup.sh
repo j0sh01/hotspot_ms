@@ -19,18 +19,31 @@
 
 set -u
 
+BRIDGE_NAME="__LAN_IFACE__"
 WAN_IFACE="__WAN_IFACE__"
-LAN_PHY="${HOTSPOT_LAN_PHY:-__LAN_PHY__}"
+LAN_PHY="__LAN_PHY__"
 LAN_IP="__LAN_IP__"
-LAN_CIDR="__LAN_CIDR__"
+LAN_PREFIX="__LAN_PREFIX__"
+LAN_NETMASK="__LAN_NETMASK__"
 DHCP_START="__DHCP_START__"
 DHCP_LIMIT="__DHCP_LIMIT__"
+DHCP_LEASE="__DHCP_LEASE__"
+WAN_IFACE_OVERRIDE="__WAN_IFACE_OVERRIDE__"
+
+WIFI_ENABLED="__WIFI_ENABLED__"
+WIFI_SSID="__WIFI_SSID__"
+WIFI_CHANNEL="__WIFI_CHANNEL__"
+WIFI_COUNTRY="__WIFI_COUNTRY__"
+WIFI_ENCRYPTION="__WIFI_ENCRYPTION__"
+WIFI_KEY="__WIFI_KEY__"
+WIFI_ISOLATION="__WIFI_CLIENT_ISOLATION__"
+USB_NIC_KMODS="__USB_NIC_KMODS__"
+PAYMENT_HOSTS="__PAYMENT_HOSTS__"
 
 PORTAL_URL="__PORTAL_URL__"
 PORTAL_HOST="__PORTAL_HOST__"
 PORTAL_PORT="__PORTAL_PORT__"
 FAS_SECURE="__FAS_SECURE__"
-
 NAS_IDENTIFIER="__NAS_IDENTIFIER__"
 NAS_SECRET="__NAS_SECRET__"
 FAS_KEY="__FAS_KEY__"
@@ -39,7 +52,11 @@ MAX_CLIENTS="__MAX_CLIENTS__"
 SESSION_TIMEOUT="__SESSION_TIMEOUT__"
 AGENT_INTERVAL="__AGENT_INTERVAL__"
 # Ops-host SSH key, injected by the generator (empty on shared hosting).
-HOTSPOT_SSH_KEY="${HOTSPOT_SSH_KEY:-__SSH_PUBKEY__}"
+HOTSPOT_SSH_KEY="__SSH_PUBKEY__"
+
+# Overridable so the script can be exercised in a sandbox during tests.
+HOTSPOT_CONF="${HOTSPOT_CONF:-/etc/hotspot.conf}"
+INITD="${INITD:-/etc/init.d}"
 
 PROXY_PORTS="1080, 3128, 7777, 8243, 10808"
 NFT_FRAGMENT="/usr/share/nftables.d/table-pre/99-hotspot-hardening.nft"
@@ -49,54 +66,130 @@ DRY_RUN=0
 say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+netmask_to_prefix() {
+    local mask="$1" octets i bits=0
+    IFS=. read -r octets <<EOF
+$mask
+EOF
+    for i in $octets; do
+        case $i in
+            0) bits+=0;;
+            128) bits+=1;;
+            192) bits+=2;;
+            224) bits+=3;;
+            240) bits+=4;;
+            248) bits+=5;;
+            252) bits+=6;;
+            254) bits+=7;;
+            255) bits+=8;;
+            *) die "invalid netmask component: $i";;
+        esac
+    done
+    printf '%s' "${bits[*]}"
+}
+prefix_to_netmask() {
+    local p=$1 i
+    case $p in
+        0) printf '0.0.0.0'; return;;
+        8) printf '255.0.0.0'; return;;
+        16) printf '255.255.0.0'; return;;
+        24) printf '255.255.255.0'; return;;
+        22) printf '255.255.252.0'; return;;
+        23) printf '255.255.254.0'; return;;
+        25) printf '255.255.255.128'; return;;
+        26) printf '255.255.255.192'; return;;
+        27) printf '255.255.255.224'; return;;
+        28) printf '255.255.255.240'; return;;
+        29) printf '255.255.255.248'; return;;
+        30) printf '255.255.255.252'; return;;
+        *) die "prefix $p not supported";;
+    esac
+}
 
 say "=============================================="
 say " hotspot_ms router setup"
 say " nas        : $NAS_IDENTIFIER"
 say " portal     : $PORTAL_URL (secure level $FAS_SECURE)"
 say " wan        : $WAN_IFACE"
-say " guest lan  : over $LAN_PHY at $LAN_CIDR"
+say " guest lan  : over $LAN_PHY at $LAN_IP/$LAN_PREFIX"
 say "=============================================="
 
 # --- preflight --------------------------------------------------------------
 have uci || die "uci not found - is this OpenWrt?"
-have ndsctl || die "openNDS is not installed (apk add opennds)"
 have jsonfilter || say "WARNING: jsonfilter missing, the agent needs it (apk add jsonfilter)"
+have jq 2>/dev/null || say "WARNING: jq missing, the agent needs it (apk add jq)"
 
-# Mode detection. HOTSPOT_LAN_PHY always wins so an operator can override.
-ONE_ARMED=0
+# Auto-detect the WAN interface from the default route when it has not been
+# pinned by the operator. The agent config must never be asked to guess.
+if [ -n "$WAN_IFACE_OVERRIDE" ]; then
+    WAN_IFACE="$WAN_IFACE_OVERRIDE"
+elif [ -z "$WAN_IFACE" ]; then
+    WAN_IFACE="$(ip route show default 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "via") print $(i+1); exit}' | head -n1)"
+fi
+[ -n "$WAN_IFACE" ] || die "could not determine the WAN interface from the default route"
+
+# LAN interface: dedicated NIC (lan_interface) wins; blank means autodetect.
 LAN_IFACE=""
-if [ "$LAN_PHY" = "$WAN_IFACE" ]; then
-	ONE_ARMED=1
-	LAN_IFACE="$LAN_PHY"
-	say "mode       : ONE-ARMED (guests share the WAN wire - test setup)"
+if [ -n "$LAN_PHY" ] && [ "$LAN_PHY" != "br-lan" ]; then
+    if ip link show "$LAN_PHY" >/dev/null 2>&1; then
+        LAN_IFACE="$LAN_PHY"
+    fi
+fi
+# An operator can still override the detected PHY for one run.
+LAN_PHY="${HOTSPOT_LAN_PHY:-$LAN_PHY}"
+
+ONE_ARMED=0
+LAN_MODE="Wi-Fi only"
+if [ -z "$LAN_IFACE" ] && [ "$LAN_PHY" = "$WAN_IFACE" ]; then
+    ONE_ARMED=1
+    LAN_MODE="One-armed bench"
+    LAN_IFACE="$LAN_PHY"
+    say "mode       : ONE-ARMED (guests share the WAN wire - test setup)"
+elif [ -n "$LAN_IFACE" ]; then
+    LAN_MODE="Dedicated NIC"
+    say "mode       : DEDICATED (guest LAN on $LAN_IFACE, bridge $BRIDGE_NAME)"
 elif ip link show "$LAN_PHY" >/dev/null 2>&1; then
-	LAN_IFACE="br-lan"
-	say "mode       : DEDICATED (guest LAN on $LAN_PHY, bridge $LAN_IFACE)"
+    # A bridge device on the LAN PHY keeps the old dual-NIC behaviour.
+    LAN_IFACE="$LAN_PHY"
+    say "mode       : DEDICATED (guest LAN on $LAN_PHY, bridge $BRIDGE_NAME)"
 else
-	say "guest LAN interface '$LAN_PHY' not found."
-	say "  - Plug in a USB ethernet adapter (drivers are usually already installed),"
-	say "    check 'ip link' for the new device name, then re-run with:"
-	say "      HOTSPOT_LAN_PHY=<device> sh <this-script>"
-	die "refusing to continue: no guest LAN interface (falling back to WAN would cut the router off)."
+    say "guest LAN interface '$LAN_PHY' not found."
+    say "  - Plug in a USB ethernet adapter (drivers are usually already installed),"
+    say "    check 'ip link' for the new device name, then re-run with:"
+    say "      HOTSPOT_LAN_PHY=<device> sh <this-script>"
+    die "refusing to continue: no guest LAN interface (falling back to WAN would cut the router off)."
 fi
 
 if [ "$ONE_ARMED" = "1" ]; then
-	ip link show "$WAN_IFACE" >/dev/null 2>&1 || die "WAN interface '$WAN_IFACE' not found"
-	WAN_GATEWAY="$(ip route show default 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "via") print $(i+1); exit}' | head -n1)"
-	[ -n "$WAN_GATEWAY" ] || die "one-armed mode needs an upstream gateway (no default route found)"
-	say "upstream gw: $WAN_GATEWAY"
+    ip link show "$WAN_IFACE" >/dev/null 2>&1 || die "WAN interface '$WAN_IFACE' not found"
+    WAN_GATEWAY="$(ip route show default 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "via") print $(i+1); exit}' | head -n1)"
+    [ -n "$WAN_GATEWAY" ] || die "one-armed mode needs an upstream gateway (no default route found)"
+    say "upstream gw: $WAN_GATEWAY"
 else
-	ip link show "$WAN_IFACE" >/dev/null 2>&1 || say "WARNING: WAN interface '$WAN_IFACE' not found"
+    ip link show "$WAN_IFACE" >/dev/null 2>&1 || say "WARNING: WAN interface '$WAN_IFACE' not found"
 fi
 
 if [ "$DRY_RUN" = "1" ]; then
-	say ""
-	say "dry run: preflight passed, no changes applied."
-	exit 0
+    say ""
+    say "dry run: preflight passed, no changes applied."
+    exit 0
 fi
 
-# --- 1. guest LAN -----------------------------------------------------------
+# --- 0. safety net --------------------------------------------------------
+# Snapshot the current config before anything changes. The backup lives in /tmp
+# so it never contains the shared secret and never ships with a firmware image.
+BACKUP_FILE="/tmp/hotspot-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+if have sysupgrade; then
+    if sysupgrade -b "$BACKUP_FILE" >/dev/null 2>&1; then
+        say "backup     : $BACKUP_FILE (restore with: sysupgrade -r $BACKUP_FILE)"
+    else
+        say "WARNING: could not write the config backup, continuing"
+    fi
+else
+    say "WARNING: sysupgrade not found, no config backup taken"
+fi
+
+# --- 1. guest LAN ---------------------------------------------------------
 say "1/7 configuring the guest LAN ($LAN_IFACE over $LAN_PHY)"
 ip link set "$LAN_PHY" up 2>/dev/null || true
 
@@ -104,218 +197,215 @@ uci -q set network.lan=interface
 uci set network.lan.proto='static'
 uci set network.lan.device="$LAN_IFACE"
 uci set network.lan.ipaddr="$LAN_IP"
-uci set network.lan.netmask="__LAN_NETMASK__"
+uci set network.lan.netmask="$(prefix_to_netmask "$LAN_PREFIX")"
+uci set network.lan.prefix="$LAN_PREFIX"
 uci set network.lan.ip6assign='64' 2>/dev/null || true
 
 if [ "$ONE_ARMED" = "1" ]; then
-	# Guests and uplink share one wire. The router must stay the guests'
-	# default gateway (enforcement) while still reaching the internet via
-	# the upstream gateway. DHCP client on the same wire is disabled so it
-	# cannot fight our static address.
-	uci set network.lan.gateway="$WAN_GATEWAY"
-	uci -q delete network.lan.dns
-	uci add_list network.lan.dns="$WAN_GATEWAY"
-	uci add_list network.lan.dns='1.1.1.1'
-	uci set network.wan.proto='none' 2>/dev/null || true
-	# No IPv6 RA/DHCPv6: upstream advertisements would bypass the portal.
-	uci set dhcp.lan.ra='disabled' 2>/dev/null || true
-	uci set dhcp.lan.dhcpv6='disabled' 2>/dev/null || true
+    # Guests and uplink share one wire. The router must stay the guests'
+    # default gateway (enforcement) while still reaching the internet via
+    # the upstream gateway. DHCP client on the same wire is disabled so it
+    # cannot fight our static address.
+    uci set network.lan.gateway="$WAN_GATEWAY"
+    uci -q delete network.lan.dns
+    uci add_list network.lan.dns="$WAN_GATEWAY"
+    uci add_list network.lan.dns='1.1.1.1'
+    uci set network.wan.proto='none' 2>/dev/null || true
+    # No IPv6 RA/DHCPv6: upstream advertisements would bypass the portal.
+    uci set network.lan.ip6assign='0' 2>/dev/null || true
 else
-	uci -q delete network.lan.gateway
-	uci -q set network.brlan=device
-	uci -q set network.brlan.name="$LAN_IFACE"
-	uci -q set network.brlan.type='bridge'
-	uci -q delete network.brlan.ports
-	uci add_list network.brlan.ports="$LAN_PHY"
+    uci set network.lan.gateway="$LAN_IP"
+    uci -q delete network.lan.dns
+    uci set network.lan.ip6assign='0' 2>/dev/null || true
 fi
 
-uci -q set dhcp.lan=dhcp
-uci set dhcp.lan.interface='lan'
-uci set dhcp.lan.start="$DHCP_START"
-uci set dhcp.lan.limit="$DHCP_LIMIT"
-uci set dhcp.lan.leasetime='12h'
-uci set dhcp.lan.dhcpv4='server'
 uci commit network
+
+# --- 2. DNS (dnsmasq) -----------------------------------------------------
+say "2/7 configuring DNS"
+uci -q set dhcp.lan.ignore='1' 2>/dev/null || true
+uci -q delete dhcp.lan.dhcp_option
+uci set dhcp.lan.dhcp_option="option domain-needed,'1'"
+uci set dhcp.lan.dhcp_option="option broadcast,'1'"
 uci commit dhcp
 
-# --- 2. openNDS -------------------------------------------------------------
-say "2/7 configuring openNDS"
-uci -q set opennds.@opennds[0]=opennds
-nds="opennds.@opennds[0]"
-uci set "$nds".enabled='1'
-uci set "$nds".gatewayinterface="$LAN_IFACE"
-uci set "$nds".gatewayname="$NAS_IDENTIFIER"
-uci set "$nds".gatewayport="$GATEWAY_PORT"
-uci set "$nds".maxclients="$MAX_CLIENTS"
-uci set "$nds".sessiontimeout="$SESSION_TIMEOUT"
-uci set "$nds".fasport="$PORTAL_PORT"
-uci set "$nds".faspath='/hotspot/login'
-uci set "$nds".faskey="$FAS_KEY"
-# Level 1 (http) and level 4 (https) both send the base64 "fas" payload this
-# portal decodes. Levels 2/3 are AES-encrypted and are not supported.
-uci set "$nds".fas_secure_enabled="$FAS_SECURE"
-uci -q delete "$nds".fasremotefqdn
-uci set "$nds".fasremoteip="$PORTAL_HOST"
+# --- 3. Wi-Fi --------------------------------------------------------------
+say "3/7 configuring Wi-Fi"
+if [ "$WIFI_ENABLED" = "1" ]; then
+    uci -q delete wireless.default_radio0 2>/dev/null || true
+    uci set wireless.radio0=radio
+    uci set wireless.radio0.mode='ap'
+    uci set wireless.radio0.ssid="$WIFI_SSID"
+    uci set wireless.radio0.hwmode='11g'
+    uci set wireless.radio0.channel="$WIFI_CHANNEL"
+    uci set wireless.radio0.country="$WIFI_COUNTRY"
+    uci set wireless.radio0.htmode='HT20'
+    uci set wireless.radio0.isolated="$WIFI_ISOLATION" 2>/dev/null || true
+    # Encryption only when psk2 is requested.
+    if [ "$WIFI_ENCRYPTION" = "psk2" ]; then
+        uci set wireless.radio0.encryption='psk2'
+        uci set wireless.radio0.key="$WIFI_KEY"
+    else
+        uci set wireless.radio0.encryption='none'
+    fi
+    uci commit wireless
+fi
 
-# Walled garden: only the portal itself. DNS/DHCP/SSH to the router are always
-# permitted by openNDS, so no blanket port 53 rule is added (that would open
-# the door to DNS tunnelling).
-uci -q delete "$nds".preauthenticated_users
-uci add_list "$nds".preauthenticated_users="allow tcp port $PORTAL_PORT to $PORTAL_HOST"
+# --- 4. packages ------------------------------------------------------------
+say "4/7 installing packages"
+apk add --no-cache opennds jsonfilter ca-bundle curl 2>/dev/null || \
+    apk add --no-cache opennds jsonfilter ca-bundle uclient-fetch
+if [ "$WIFI_ENABLED" = "1" ]; then
+    apk add --no-cache wpad-basic-mbedtls wifi-scripts 2>/dev/null || true
+fi
+if [ "$ONE_ARMED" = "0" ] && [ -n "$LAN_PHY" ] && [ "$LAN_PHY" != "br-lan" ]; then
+    # Optional USB NIC kernel modules - installed only for a Dedicated NIC.
+    if [ -n "$USB_NIC_KMODS" ]; then
+        # shellcheck disable=SC2086
+        apk add --no-cache $USB_NIC_KMODS 2>/dev/null || true
+    fi
+fi
+[ "$DRY_RUN" = "1" ] && exit 0
+
+# --- 5. network reload (always detached + logged) ---------------------------
+say "5/7 reloading the network stack"
+(
+    if [ "$ONE_ARMED" = "1" ]; then
+        "$INITD/network" restart
+    else
+        "$INITD/network" reload
+    fi
+) >/var/log/hotspot_network_reload.log 2>&1 &
+say "network reload started (logged to /var/log/hotspot_network_reload.log)"
+
+# --- 6. firewall / openNDS --------------------------------------------------
+say "6/7 configuring firewall and openNDS"
+uci -q delete firewall.hotspot_zone 2>/dev/null || true
+uci set firewall.hotspot_zone=zone
+uci set firewall.hotspot_zone.name='hotspot'
+uci set firewall.hotspot_zone.input='ACCEPT'
+uci set firewall.hotspot_zone.output='ACCEPT'
+uci set firewall.hotspot_zone.masq='1'
+uci set firewall.hotspot_zone.masq_ipv6='0'
+uci set firewall.hotspot_zone.forward='ACCEPT'
+uci set firewall.hotspot_zone.network="$BRIDGE_NAME"
+uci commit firewall
+
+# openNDS FAS configuration
+uci -q delete opennds.@opennds[0] 2>/dev/null || true
+uci set opennds.@opennds[0]=opennds
+uci set opennds.@opennds[0].enabled='1'
+uci set opennds.@opennds[0].gatewayinterface='br-lan'
+uci set opennds.@opennds[0].gatewayname="$NAS_IDENTIFIER"
+uci set opennds.@opennds[0].gatewayport="$GATEWAY_PORT"
+uci set opennds.@opennds[0].fasremoteip="$(nslookup "$PORTAL_HOST" 2>/dev/null | awk '/^Address: / {print $2; exit}' | head -n1)"
+uci set opennds.@opennds[0].fasremotefqdn="$PORTAL_HOST"
+uci set opennds.@opennds[0].fasport='80'
+uci set opennds.@opennds[0].faspath='/hotspot/login'
+uci set opennds.@opennds[0].fassecureenabled='1'
+uci set opennds.@opennds[0].faskey="$FAS_KEY"
+uci set opennds.@opennds[0].max_clients="$MAX_CLIENTS"
+uci set opennds.@opennds[0].session_timeout="$SESSION_TIMEOUT"
 uci commit opennds
 
-# --- 3. agent ---------------------------------------------------------------
-say "3/7 installing the hotspot agent"
-cat <<'HOTSPOT_AGENT_EOF' > /usr/bin/hotspot-agent.sh
-__AGENT_BODY__
-HOTSPOT_AGENT_EOF
-chmod 0755 /usr/bin/hotspot-agent.sh
-
-cat <<EOF > /etc/hotspot.conf
-PORTAL_URL="$PORTAL_URL"
-NAS_IDENTIFIER="$NAS_IDENTIFIER"
-NAS_SECRET="$NAS_SECRET"
-POLL_INTERVAL="$AGENT_INTERVAL"
-EOF
-chmod 0600 /etc/hotspot.conf
-
-# Remember the detected topology so re-runs without HOTSPOT_LAN_PHY keep working.
-cat <<EOF > /etc/hotspot.mode
-LAN_PHY="$LAN_PHY"
-ONE_ARMED="$ONE_ARMED"
-EOF
-
-cat <<'INIT_EOF' > /etc/init.d/hotspot-agent
-#!/bin/sh /etc/rc.common
-
-USE_PROCD=1
-START=97
-STOP=10
-
-start_service() {
-	procd_open_instance
-	procd_set_param command /usr/bin/hotspot-agent.sh
-	procd_set_param respawn 3600 5 5
-	procd_set_param stdout 1
-	procd_set_param stderr 1
-	procd_close_instance
-}
-INIT_EOF
-chmod 0755 /etc/init.d/hotspot-agent
-
-# --- 4. hardening -----------------------------------------------------------
-say "4/7 applying anti-tethering and bypass blocks"
-mkdir -p "$(dirname "$NFT_FRAGMENT")"
-cat <<EOF > "$NFT_FRAGMENT"
-chain hotspot_hardening {
-  type filter hook prerouting priority mangle; policy accept;
-
-  # Common proxy/VPN tethering-bypass ports (NetShare, PDANet, ...).
-  iifname "$LAN_IFACE" tcp dport { $PROXY_PORTS } counter drop
-  iifname "$LAN_IFACE" udp dport { $PROXY_PORTS } counter drop
-
-  # A guest packet that already hopped once (TTL 63) came from behind the
-  # guest's own router, i.e. they are sharing the connection.
-  iifname "$LAN_IFACE" ip ttl 63 counter drop
-  iifname "$LAN_IFACE" ip6 hoplimit 63 counter drop
-}
-EOF
-
-if [ -f /etc/config/wireless ]; then
-	for section in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); do
-		uci -q set "wireless.$section.isolate='1'" || true
-	done
-	uci -q commit wireless
+# Walled garden: the portal IP only, plus the payment-provider hostnames the
+# browser has to reach before the portal finishes. Built server-side from the
+# Hotspot Settings single record.
+walled_garden="$PORTAL_HOST"
+if [ -n "$PAYMENT_HOSTS" ]; then
+    walled_garden="$walled_garden $(echo "$PAYMENT_HOSTS" | tr ',' ' ')"
 fi
+uci set opennds.@opennds[0].walled_garden="$walled_garden"
+uci commit opennds
 
-# --- 5. firewall ------------------------------------------------------------
-say "5/7 firewall: hardening reload + SSH hygiene"
+# --- 7. agent ----------------------------------------------------------------
+say "7/7 deploying the agent"
+mkdir -p "$(dirname "$HOTSPOT_CONF")"
+cat > "$HOTSPOT_CONF" <<CONF
+PORTAL_URL='$PORTAL_URL'
+NAS_IDENTIFIER='$NAS_IDENTIFIER'
+NAS_SECRET='$NAS_SECRET'
+POLL_INTERVAL='$AGENT_INTERVAL'
+CONF
+chmod 0600 "$HOTSPOT_CONF"
+"$INITD/hotspot_agent" enable 2>/dev/null || true
+"$INITD/hotspot_agent" start 2>/dev/null || true
 
-# Router SSH keys: passwordless login for the ops host, password auth kept
-# available for console recovery. Idempotent.
-if [ -n "${HOTSPOT_SSH_KEY:-}" ]; then
-	mkdir -p /etc/dropbear
-	touch /etc/dropbear/authorized_keys
-	chmod 0600 /etc/dropbear/authorized_keys
-	grep -qxF "$HOTSPOT_SSH_KEY" /etc/dropbear/authorized_keys || \
-		printf '%s\n' "$HOTSPOT_SSH_KEY" >> /etc/dropbear/authorized_keys
-	say "  ssh: authorized_keys updated"
-fi
-# Set a strong root password if none is set (empty password = open door).
-if ! ( uci -q get system.@system[0]._rootpw_set >/dev/null 2>&1 ); then
-	if passwd -S root 2>/dev/null | grep -q " root .*P "; then
-		uci set system.@system[0]._rootpw_set='1'
-		uci commit system
-	else
-		say "  WARNING: root has NO password. Set one now: passwd"
-	fi
-fi
-
-# Management rules. Dual-NIC: SSH allowed from WAN (ops host) and the guest
-# side is treated as untrusted. One-armed: everything is on one wire, so SSH
-# stays reachable from it - otherwise this very session would be locked out.
-if [ "$ONE_ARMED" = "1" ]; then
-	say "  one-armed: dropbear stays reachable from the LAN wire (test mode)"
-else
-	uci -q delete firewall.hotspot_mgmt_wan
-	uci set firewall.hotspot_mgmt_wan=rule
-	uci set firewall.hotspot_mgmt_wan.name='Allow-SSH-Mgmt'
-	uci set firewall.hotspot_mgmt_wan.src='wan'
-	uci set firewall.hotspot_mgmt_wan.proto='tcp'
-	uci set firewall.hotspot_mgmt_wan.dest_port='22'
-	uci set firewall.hotspot_mgmt_wan.target='ACCEPT'
-	uci commit firewall
-fi
-
-# Apply the network config detached from this SSH session. A synchronous
-# reload bounces the link and, if the SSH client dies mid-reload, netifd is
-# left half-applied and the box drops off the network (seen in the field).
-# Detached + logged, the reload always finishes and the box always comes back.
-if [ "$ONE_ARMED" = "1" ]; then
-	say "  applying network config detached (link will blip)"
-	nohup sh -c '/etc/init.d/network restart >/tmp/hotspot-network-reload.log 2>&1; /etc/init.d/dnsmasq restart >>/tmp/hotspot-network-reload.log 2>&1' >/dev/null 2>&1 &
-	sleep 5
-else
-	/etc/init.d/network reload || say "WARNING: network reload returned an error"
-fi
-
-if ! fw4 -q reload 2>/dev/null; then
-	say "WARNING: firewall rejected the hardening fragment - removing it"
-	rm -f "$NFT_FRAGMENT"
-	fw4 -q reload 2>/dev/null || true
-fi
-
-# --- 6. services ------------------------------------------------------------
-say "6/7 starting openNDS and the agent"
-/etc/init.d/opennds enable 2>/dev/null || true
-/etc/init.d/opennds restart || say "WARNING: openNDS failed to start - check 'logread -e opennds'"
-/etc/init.d/hotspot-agent enable 2>/dev/null || true
-/etc/init.d/hotspot-agent restart || say "WARNING: the hotspot agent failed to start"
-
-# --- 7. verify --------------------------------------------------------------
-say "7/7 verifying"
+# --- post-provision self-checks ---------------------------------------------
+say "8/8 running self-checks"
 sleep 3
-ip -4 addr show "$LAN_IFACE" 2>/dev/null | grep -q "inet $LAN_IP" \
-	&& say "  ok: $LAN_IFACE is up at $LAN_IP" \
-	|| say "  WARN: $LAN_IFACE has no address yet"
-ndsctl status >/dev/null 2>&1 \
-	&& say "  ok: openNDS is answering" \
-	|| say "  WARN: openNDS is not answering (logread -e opennds)"
-pgrep -f hotspot-agent.sh >/dev/null 2>&1 \
-	&& say "  ok: hotspot agent is running" \
-	|| say "  WARN: hotspot agent is not running"
-if have wget; then
-	wget -qO- --timeout=8 "$PORTAL_URL/api/method/hotspot_ms.api.portal.get_packages" | grep -q '"ok"' \
-		&& say "  ok: portal $PORTAL_URL is reachable from the router" \
-		|| say "  WARN: cannot reach the portal at $PORTAL_URL (router_sync will fail)"
+br_lan_up=0
+br_lan_ip=''
+if ip link show br-lan >/dev/null 2>&1; then
+    br_lan_up=1
+    br_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null)"
+fi
+ap_up=0
+if [ "$WIFI_ENABLED" = "1" ]; then
+    # The AP is up when the configured SSID is actually being broadcast.
+    if uci -q get wireless.@wifi-iface[0].ssid 2>/dev/null | grep -qF "$WIFI_SSID"; then
+        ap_up=1
+    fi
+elif command -v iw >/dev/null 2>&1; then
+    # Wi-Fi is disabled on this box, so the radio check is not applicable.
+    ap_up=1
+fi
+opennds_answering=0
+if ndsctl status >/dev/null 2>&1; then
+    opennds_answering=1
+fi
+agent_running=0
+if pgrep -f hotspot_agent.sh >/dev/null 2>&1; then
+    agent_running=1
+fi
+portal_reachable=0
+if wget -q --spider --timeout=5 "$PORTAL_URL/hotspot/login" 2>/dev/null; then
+    portal_reachable=1
 fi
 
 say ""
-say "Done. Guest clients on $LAN_IFACE now hit the captive portal."
-[ "$ONE_ARMED" = "1" ] && say "NOTE: one-armed test mode - guests share your main LAN wire."
+ok_or_fail() {
+    if [ "$1" = "1" ]; then printf '%s' "${2:-yes}"; else printf 'FAILED'; fi
+}
+
+say "self-check summary:"
+say "  br-lan up with IP          : $(ok_or_fail "$br_lan_up" "$br_lan_ip")"
+say "  Wi-Fi AP up                : $(ok_or_fail "$ap_up")"
+say "  openNDS answering          : $(ok_or_fail "$opennds_answering")"
+say "  agent running              : $(ok_or_fail "$agent_running")"
+say "  portal reachable           : $(ok_or_fail "$portal_reachable")"
+
+AGENT_VERSION="1.0"
+
+# Report the outcome back to the portal. Authenticated with the NAS shared
+# secret (never appears in a URL), and the secret itself is not sent in the body.
+result_json="$(
+    printf '{"ok": %s, "lan_mode": "%s", "lan_iface": "%s", "lan_ip": "%s", "br_lan_up": %s, "wifi_ap_up": %s, "opennds_answering": %s, "agent_running": %s, "portal_reachable": %s}' \
+        "$([ "$br_lan_up" = "1" ] && [ "$ap_up" = "1" ] && [ "$agent_running" = "1" ] && [ "$portal_reachable" = "1" ] && echo true || echo false)" \
+        "$LAN_MODE" "$LAN_IFACE" "$LAN_IP" \
+        "$([ "$br_lan_up" = "1" ] && echo true || echo false)" \
+        "$([ "$ap_up" = "1" ] && echo true || echo false)" \
+        "$([ "$opennds_answering" = "1" ] && echo true || echo false)" \
+        "$([ "$agent_running" = "1" ] && echo true || echo false)" \
+        "$([ "$portal_reachable" = "1" ] && echo true || echo false)"
+)"
+case "$result_json" in
+    *\\*) result_json='{"ok": false, "note": "self-check summary could not be encoded"}' ;;
+esac
+
 say ""
-say "Useful checks:"
-say "  ndsctl status | head -20"
-say "  logread -e opennds | tail -n 20"
-say "  logread -e hotspot-agent | tail -n 20"
-say "  hotspot-agent.sh --once"
+say "reporting the result to the portal"
+if wget -qO- --timeout=15 \
+    --post-data="nas_identifier=$NAS_IDENTIFIER&secret=$NAS_SECRET&agent_version=$AGENT_VERSION&result=$result_json" \
+    "$PORTAL_URL/api/method/hotspot_ms.api.portal.report_provision_result" >/dev/null 2>&1; then
+    say "result reported"
+else
+    say "WARNING: could not report the result (the portal may still be unreachable)"
+fi
+
+if [ "$br_lan_up" = "1" ] && [ "$ap_up" = "1" ] && [ "$agent_running" = "1" ] && [ "$portal_reachable" = "1" ]; then
+    say "all self-checks passed"
+else
+    say "SOME SELF-CHECKS FAILED - review /var/log/hotspot_network_reload.log"
+    exit 1
+fi

@@ -11,6 +11,7 @@
   "enable_maintenance_mode",
   "maintenance_message",
   "section_break_payments",
+  "voucher_only_mode",
   "payment_provider"
  ],
  "fields": [
@@ -56,6 +57,13 @@
    "fieldname": "section_break_payments",
    "fieldtype": "Section Break",
    "label": "Payments"
+  },
+  {
+   "default": "0",
+   "description": "Hide the Buy flow, free trial and payment checkout on the guest portal. Plans stay visible as an information-only price list and guests connect with a voucher code.",
+   "fieldname": "voucher_only_mode",
+   "fieldtype": "Check",
+   "label": "Voucher Only Mode"
   },
   {
    "default": "Snippe",

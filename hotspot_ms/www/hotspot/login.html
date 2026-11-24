@@ -99,8 +99,13 @@
       </section>
     {% else %}
       <section class="stack-sm">
+        {% if voucher_only_mode %}
+        <h1 class="page-title">{{ _("Connect with a voucher") }}</h1>
+        <p class="muted small">{{ _("Enter the voucher code printed on your card to get online.") }}</p>
+        {% else %}
         <h1 class="page-title">{{ _("Buy internet access") }}</h1>
         <p class="muted small">{{ _("Choose a package below and pay with mobile money. You will be online straight after payment.") }}</p>
+        {% endif %}
       </section>
 
       <section class="stack-sm">
@@ -110,6 +115,7 @@
         </div>
       </section>
 
+      {% if not voucher_only_mode %}
       <section id="free-banner" class="card hidden stack-sm">
         <div class="row-between">
           <div class="plan-main">
@@ -120,6 +126,13 @@
         <button id="btn-claim-free" type="button" class="btn btn-block">{{ _("Get free access") }}</button>
       </section>
       <div id="free-feedback" class="notice hidden"><p></p></div>
+      {% endif %}
+
+      {% if voucher_only_mode and customer_support_number %}
+      <p class="small muted center">
+        {{ _("Buy a voucher from") }} <a href="tel:{{ customer_support_tel | e }}">{{ customer_support_number | e }}</a>
+      </p>
+      {% endif %}
 
       <div class="center">
         <button id="btn-show-voucher" type="button" class="btn-link">{{ _("Have a voucher code?") }}</button>
@@ -142,6 +155,19 @@
         </form>
       </section>
 
+      {% if voucher_only_mode %}
+      <script>
+        (function () {
+          // Voucher-only mode opens the voucher panel straight away.
+          var panel = document.getElementById("voucher-panel");
+          if (panel) panel.classList.remove("hidden");
+          var toggle = document.getElementById("btn-show-voucher");
+          if (toggle) toggle.classList.add("hidden");
+        })();
+      </script>
+      {% endif %}
+
+      <p id="customer-support" class="small muted center hidden">{{ customer_support_number | e }}</p>
       <p id="captive-info" class="small muted center hidden"></p>
     {% endif %}
   </main>
@@ -215,6 +241,10 @@
       "use strict";
 
       var paymentProvider = ("{{ (payment_provider or 'Snippe') | e }}" === "PesaPal") ? "pesapal" : "snippe";
+      // Voucher-only mode hides every buy/claim action; the plan list stays as
+      // an information-only price list.
+      var voucherOnlyMode = {% if voucher_only_mode %}true{% else %}false{% endif %};
+      var supportNumber = "{{ (customer_support_number or '') | e }}";
       var pesapalIdempotencyKey = null;
       var packageList = document.getElementById("package-list");
       var voucherInput = document.getElementById("voucher-code");
@@ -451,6 +481,20 @@
 
         var isFree = Number(plan.is_free) === 1;
         var priceLabel = isFree ? __("Free") : monoMoney(plan);
+
+        // Information-only price list while the portal is voucher-only.
+        if (voucherOnlyMode) {
+          return '<div class="plan">' +
+            '<div class="plan-main">' +
+              '<div class="plan-name">' + escapeHtml(plan.plan_name) + "</div>" +
+              '<div class="plan-meta">' + escapeHtml(meta.join(" · ")) + "</div>" +
+            "</div>" +
+            '<div class="plan-price">' +
+              '<span class="amount">' + escapeHtml(priceLabel) + "</span>" +
+            "</div>" +
+          "</div>";
+        }
+
         var actionLabel = isFree ? __("Get free access") : __("Buy");
         var actionClass = isFree ? "free-plan-btn" : "buy-plan-btn";
 
@@ -492,7 +536,7 @@
               }
             }
 
-            if (freePlan && (captive.clientmac || deviceToken)) {
+            if (freePlan && !voucherOnlyMode && (captive.clientmac || deviceToken)) {
               var freeBanner = document.getElementById("free-banner");
               var freeDesc = document.getElementById("free-plan-desc");
               if (freeDesc && freePlan.description) freeDesc.textContent = freePlan.description;

@@ -395,6 +395,13 @@ def get_snippe_settings() -> dict[str, Any]:
 	)
 
 
+def _check_voucher_only() -> None:
+	"""Refuse to start a payment when the portal runs in voucher-only mode."""
+	from hotspot_ms.api.portal import _check_voucher_only_mode
+
+	_check_voucher_only_mode()
+
+
 @frappe.whitelist(allow_guest=True)
 def create_snippe_payment(
 	plan: str,
@@ -422,6 +429,8 @@ def create_snippe_payment(
 	metadata_json: str | None = None,
 	idempotency_key: str | None = None,
 ) -> dict[str, Any]:
+	_check_voucher_only()
+
 	settings, error = _get_settings(require_enabled=True, require_api_key=True)
 	if error:
 		return error
