@@ -87,6 +87,8 @@ class FakeNas:
         self.opennds_gateway_port = kwargs.pop("opennds_gateway_port", 2050)
         self.opennds_fas_key = kwargs.pop("opennds_fas_key", "FASKEY123")
         self.shared_secret = kwargs.pop("shared_secret", "SECRET123")
+        self.lan_mode = getattr(self, "lan_mode", "Wi-Fi only")
+        self.lan_prefix = getattr(self, "lan_prefix", 22)
         self.extra = kwargs
 
     def get(self, key, default=None):
@@ -318,6 +320,27 @@ def test_dry_run_exits_before_changes():
     dry_run_exit = script.index('dry run: preflight passed')
     first_uci = script.index("uci -q set network.lan=interface")
     assert dry_run_exit < first_uci, "dry run must exit before the first uci write"
+
+
+def test_validate_rejects_unusable_lan_address():
+    doc = FakeNas(ip_address="10.10.0.0", lan_prefix=22)
+    _install_frappe_stub(doc)
+    sys.modules.pop("hotspot_ms.provision", None)
+    from hotspot_ms.hotspot_ms.doctype.nas_device import nas_device
+
+    def check(ip):
+        doc.ip_address = ip
+        try:
+            nas_device.NasDevice.validate(doc)
+        except Exception as exc:
+            return str(exc)
+        return None
+
+    assert "network address" in check("10.10.0.0"), "the subnet network address is not assignable"
+    assert "broadcast address" in check("10.10.3.255")
+    assert check("10.10.0.1") is None, "a host address must save"
+    assert check("10.10.2.7") is None
+    assert "IPv4" in check("not-an-ip")
 
 
 def _cli(argv):

@@ -3,6 +3,7 @@
 
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import string
 from urllib.parse import quote
@@ -33,6 +34,24 @@ class NasDevice(Document):
 		self.lan_prefix = int(self.lan_prefix or 22)
 		if not 8 <= self.lan_prefix <= 30:
 			frappe.throw("LAN prefix must be between 8 and 30.")
+
+		# The router's own address must be a usable host address: the network
+		# and broadcast addresses of its own subnet cannot be assigned to the
+		# bridge, and the gateway handed out over DHCP would be unreachable.
+		try:
+			network = ipaddress.ip_network(f"{self.ip_address}/{self.lan_prefix}", strict=False)
+			host = ipaddress.ip_address(self.ip_address)
+		except ValueError:
+			frappe.throw(f"LAN IP must be an IPv4 address, not {self.ip_address!r}.")
+		if host.version != 4:
+			frappe.throw("LAN IP must be IPv4.")
+		if host in (network.network_address, network.broadcast_address):
+			first = next(network.hosts())
+			frappe.throw(
+				f"{self.ip_address} is the "
+				f"{'network' if host == network.network_address else 'broadcast'} address "
+				f"of /{self.lan_prefix}. Use a host address, for example {first}."
+			)
 
 		if not (self.dhcp_lease or "").strip():
 			self.dhcp_lease = "2h"
