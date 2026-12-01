@@ -1,0 +1,21 @@
+{
+ "aggregate_function_based_on": "",
+ "currency": "",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "document_type": "Nas Device",
+ "dynamic_filters_json": "[]",
+ "filters_json": "[[\"Nas Device\",\"status\",\"=\",\"Online\"]]",
+ "function": "Count",
+ "is_public": 0,
+ "is_standard": 1,
+ "label": "Routers Online",
+ "module": "Hotspot MS",
+ "name": "Routers Online",
+ "parent_document_type": "",
+ "report_function": "Sum",
+ "show_full_number": 0,
+ "show_percentage_stats": 1,
+ "stats_time_interval": "Daily",
+ "type": "Document Type"
+}
