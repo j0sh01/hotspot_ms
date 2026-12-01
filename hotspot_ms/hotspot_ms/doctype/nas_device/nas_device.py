@@ -6,12 +6,15 @@ import hmac
 import ipaddress
 import secrets
 import string
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import frappe
 from frappe.model.document import Document
 
 from hotspot_ms import provision
+
+# A router can never reach the address the web server uses to talk to itself.
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"}
 
 
 class NasDevice(Document):
@@ -115,9 +118,20 @@ def get_provisioning_command(name: str) -> dict:
 	if not _get_doc_secret(doc):
 		frappe.throw("This Nas Device has no Shared Secret yet. Save it first.")
 
+	portal_url = _router_reachable_url(doc)
+	# localhost in the command means the router would fetch from itself, which
+	# fails with a transport error that looks nothing like the real problem.
+	warning = ""
+	if (urlsplit(portal_url).hostname or "").lower() in LOOPBACK_HOSTS:
+		warning = (
+			f"portal_url is {portal_url}, which only resolves on the server itself. "
+			"A router can never download from that address - set portal_url to the "
+			"server's LAN address or its public https URL first."
+		)
+
 	token = provision.create_enrollment_token(doc.name)
 	endpoint = (
-		f"{_router_reachable_url(doc)}/api/method/"
+		f"{portal_url}/api/method/"
 		"hotspot_ms.hotspot_ms.doctype.nas_device.nas_device.download_provisioning_script"
 	)
 	download_url = f"{endpoint}?name={quote(doc.name)}&token={quote(token)}"
@@ -146,6 +160,7 @@ def get_provisioning_command(name: str) -> dict:
 		"dry_run_command": dry_run_command,
 		"script_path": target,
 		"sha256": _script_sha256(name),
+		"warning": warning,
 		"expires_in_minutes": provision.enrollment_token_ttl_seconds() // 60,
 		"secret_warning": "Anyone with this command can provision the router for the next 30 minutes. Do not paste it into chat.",
 	}

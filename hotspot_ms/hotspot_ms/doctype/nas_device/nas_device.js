@@ -26,7 +26,7 @@ frappe.ui.form.on("Nas Device", {
                 fields: [
                     {
                         fieldtype: "HTML",
-                        options: `<p class="text-muted">${__(
+                        options: `${msg.warning ? `<div class="alert alert-warning">${frappe.utils.escape_html(msg.warning)}</div>` : ""}<p class="text-muted">${__(
                             "Run this on the router as root. It downloads the script to {0}, prints its SHA-256, and stops so you can review it. Then run the printed command.",
                             [frappe.utils.escape_html(msg.script_path || "/tmp/hotspot-setup.sh")]
                         )}</p>
