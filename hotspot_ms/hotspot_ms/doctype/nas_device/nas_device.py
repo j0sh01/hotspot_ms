@@ -132,11 +132,18 @@ def get_provisioning_command(name: str) -> dict:
 	)
 	# Shortcut for operators who already trust the portal.
 	pipe_command = f'wget -qO- "{download_url}" | sh'
+	# Same download, but the script only prints its plan and changes nothing.
+	dry_run_command = (
+		f'wget -O {target} "{download_url}" '
+		f"&& sha256sum {target} "
+		f"&& sh {target} --dry-run"
+	)
 
 	return {
 		"ok": True,
 		"command": command,
 		"pipe_command": pipe_command,
+		"dry_run_command": dry_run_command,
 		"script_path": target,
 		"sha256": _script_sha256(name),
 		"expires_in_minutes": provision.enrollment_token_ttl_seconds() // 60,

@@ -5,14 +5,8 @@ frappe.ui.form.on("Nas Device", {
     refresh(frm) {
         if (frm.is_new()) return;
 
-        // --- Router setup section ---
-        frm.add_heading(__("Router setup"), "section");
-
-        // LAN mode + derived fields
-        frm.set_value("lan_mode", frm.doc.lan_mode || "Wi-Fi only");
-        frm.set_value("lan_prefix", frm.doc.lan_prefix ?? 22);
-        frm.set_value("dhcp_start", frm.doc.dhcp_start ?? 10);
-        frm.set_value("dhcp_lease", frm.doc.dhcp_lease || "2h");
+        // Defaults live on the DocType fields; nothing is written on load, so
+        // simply opening a record never marks it dirty.
 
         // --- Buttons ---
         frm.add_custom_button(__("Copy Provisioning Command"), async () => {
@@ -126,29 +120,44 @@ frappe.ui.form.on("Nas Device", {
         });
 
         frm.add_custom_button(__("Dry Run Command"), async () => {
+            // The script has a real --dry-run mode that checks the router and
+            // prints the plan without changing anything, so hand the operator
+            // a command that runs it there instead of faking it in the browser.
             const result = await frappe.call({
-                method: "hotspot_ms.hotspot_ms.doctype.nas_device.nas_device.get_provisioning_script",
+                method: "hotspot_ms.hotspot_ms.doctype.nas_device.nas_device.get_provisioning_command",
                 args: { name: frm.doc.name },
             });
-            const script = result.message && result.message.script;
-            if (!script) {
-                frappe.msgprint(__("Could not render the setup script."));
+            const msg = result.message || {};
+            if (!msg.dry_run_command) {
+                frappe.msgprint(__("Could not build the dry-run command."));
                 return;
             }
-            const dryRun = script.replace(/^/gm, "echo '[dry-run] '; ");
             const dialog = new frappe.ui.Dialog({
                 title: __("Dry Run (no changes applied)"),
-                fields: [{
-                    fieldname: "script",
-                    fieldtype: "Code",
-                    options: "Shell",
-                    read_only: 1,
-                    default: dryRun,
-                }],
-                size: "extra-large",
-                primary_action_label: __("Close"),
+                fields: [
+                    {
+                        fieldtype: "HTML",
+                        options: `<p class="text-muted">${__(
+                            "Run this on the router. It downloads the script, prints its SHA-256 and checks the box, but changes no configuration."
+                        )}</p>`,
+                    },
+                    {
+                        fieldname: "dry_run_command",
+                        fieldtype: "Code",
+                        options: "Shell",
+                        read_only: 1,
+                        default: msg.dry_run_command,
+                    },
+                ],
+                size: "large",
+                primary_action_label: __("Copy dry-run command"),
                 primary_action() {
+                    frappe.utils.copy_to_clipboard(msg.dry_run_command);
                     dialog.hide();
+                    frappe.show_alert({
+                        message: __("Dry-run command copied."),
+                        indicator: "green",
+                    });
                 },
             });
             dialog.show();
@@ -160,14 +169,19 @@ frappe.ui.form.on("Nas Device", {
                 args: { name: frm.doc.name },
             });
             const msg = result.message || {};
-            if (!result.message || !result.message.ok) {
-                frappe.msgprint({ title: __("Router status"), indicator: "red", message: __(msg.message || "Unreachable") });
+            if (!msg.ok) {
+                frappe.msgprint({
+                    title: __("Router status"),
+                    indicator: "red",
+                    message: __(msg.status || "This router has never reported in."),
+                });
                 return;
             }
             const lines = [
                 __("Status: {0}", [msg.status || "Unknown"]),
                 __("Last heartbeat: {0}", [msg.last_heartbeat || "Never"]),
                 __("Agent version: {0}", [msg.agent_version || "Not reported"]),
+                __("Last provisioned: {0}", [msg.last_provisioned_on || "Never"]),
                 __("Client count: {0}", [msg.client_count ?? "—"]),
             ].join("\n");
             frappe.msgprint({ title: __("Router status"), indicator: msg.status === "Online" ? "green" : "orange", message: lines });
