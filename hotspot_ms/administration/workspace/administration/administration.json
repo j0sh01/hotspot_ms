@@ -1,0 +1,117 @@
+{
+ "charts": [],
+ "content": "[{\"id\":\"s0\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Hotspot Settings\",\"col\":3}},{\"id\":\"s1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Snippe Settings\",\"col\":3}},{\"id\":\"s2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"PesaPal Settings\",\"col\":3}},{\"id\":\"s3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Radius Profile\",\"col\":3}},{\"id\":\"sp\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"c4\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuration\",\"col\":6}},{\"id\":\"c5\",\"type\":\"card\",\"data\":{\"card_name\":\"Payments\",\"col\":6}}]",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "settings",
+ "idx": 0,
+ "is_hidden": 0,
+ "label": "Administration",
+ "links": [
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Configuration",
+   "link_count": 0,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Hotspot Settings",
+   "link_count": 0,
+   "link_to": "Hotspot Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Radius Profile",
+   "link_count": 0,
+   "link_to": "Radius Profile",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Payments",
+   "link_count": 0,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Snippe Settings",
+   "link_count": 0,
+   "link_to": "Snippe Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "PesaPal Settings",
+   "link_count": 0,
+   "link_to": "PesaPal Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  }
+ ],
+ "module": "Administration",
+ "name": "Administration",
+ "number_cards": [],
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "restrict_to_domain": "",
+ "roles": [],
+ "sequence_id": 1.0,
+ "shortcuts": [
+  {
+   "color": "Gray",
+   "doc_view": "List",
+   "label": "Hotspot Settings",
+   "link_to": "Hotspot Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Blue",
+   "doc_view": "List",
+   "label": "Snippe Settings",
+   "link_to": "Snippe Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Green",
+   "doc_view": "List",
+   "label": "PesaPal Settings",
+   "link_to": "PesaPal Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Purple",
+   "doc_view": "List",
+   "label": "Radius Profile",
+   "link_to": "Radius Profile",
+   "type": "DocType"
+  }
+ ],
+ "standard": 1,
+ "title": "Administration",
+ "type": "Workspace"
+}

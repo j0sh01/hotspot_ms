@@ -1,0 +1,147 @@
+{
+ "charts": [],
+ "content": "[{\"id\":\"s0\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Network Dashboard\",\"col\":3}},{\"id\":\"s1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Nas Device\",\"col\":3}},{\"id\":\"s2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Access Point\",\"col\":3}},{\"id\":\"s3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Hotspot Session\",\"col\":3}},{\"id\":\"sp\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"c4\",\"type\":\"card\",\"data\":{\"card_name\":\"Network\",\"col\":6}},{\"id\":\"c5\",\"type\":\"card\",\"data\":{\"card_name\":\"Clients & Sessions\",\"col\":6}},{\"id\":\"c6\",\"type\":\"card\",\"data\":{\"card_name\":\"Monitoring\",\"col\":6}}]",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "router",
+ "idx": 0,
+ "is_hidden": 0,
+ "label": "Network",
+ "links": [
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Network",
+   "link_count": 0,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Nas Device",
+   "link_count": 0,
+   "link_to": "Nas Device",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Access Point",
+   "link_count": 0,
+   "link_to": "Access Point",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Clients & Sessions",
+   "link_count": 0,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Hotspot Active Client",
+   "link_count": 0,
+   "link_to": "Hotspot Active Client",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Hotspot Session",
+   "link_count": 0,
+   "link_to": "Hotspot Session",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Hotspot Session Transfer",
+   "link_count": 0,
+   "link_to": "Hotspot Session Transfer",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Monitoring",
+   "link_count": 0,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Network Dashboard",
+   "link_count": 0,
+   "link_to": "network-dashboard",
+   "link_type": "Page",
+   "onboard": 0,
+   "type": "Link"
+  }
+ ],
+ "module": "Network",
+ "name": "Network",
+ "number_cards": [],
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "restrict_to_domain": "",
+ "roles": [],
+ "sequence_id": 1.0,
+ "shortcuts": [
+  {
+   "color": "Blue",
+   "doc_view": "List",
+   "label": "Network Dashboard",
+   "link_to": "network-dashboard",
+   "type": "Page"
+  },
+  {
+   "color": "Green",
+   "doc_view": "List",
+   "label": "Nas Device",
+   "link_to": "Nas Device",
+   "type": "DocType"
+  },
+  {
+   "color": "Purple",
+   "doc_view": "List",
+   "label": "Access Point",
+   "link_to": "Access Point",
+   "type": "DocType"
+  },
+  {
+   "color": "Orange",
+   "doc_view": "List",
+   "label": "Hotspot Session",
+   "link_to": "Hotspot Session",
+   "type": "DocType"
+  }
+ ],
+ "standard": 1,
+ "title": "Network",
+ "type": "Workspace"
+}

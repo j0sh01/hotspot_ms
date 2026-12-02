@@ -5,21 +5,26 @@ app_description = " "
 app_email = "sydneykb38@gmail.com"
 app_license = "mit"
 
+# Branding shown on the Desk apps screen and in the browser's app metadata.
+app_logo_url = "/assets/hotspot_ms/images/hotspot-logo.svg"
+app_home = "/desk/hotspot-management"
+
 # Apps
 # ------------------
 
 # required_apps = []
 
 # Each item in the list will be shown as an app in the apps page
-# add_to_apps_screen = [
-# 	{
-# 		"name": "hotspot_ms",
-# 		"logo": "/assets/hotspot_ms/logo.png",
-# 		"title": "Hotspot MS",
-# 		"route": "/hotspot_ms",
-# 		"has_permission": "hotspot_ms.api.permission.has_app_permission"
-# 	}
-# ]
+add_to_apps_screen = [
+	{
+		"name": "hotspot_ms",
+		"logo": app_logo_url,
+		"title": app_title,
+		"route": app_home,
+		"setup_wizard_text": "Set up your hotspot network, plans and vouchers.",
+		"sequence_id": 3,
+	}
+]
 
 # Includes in <head>
 # ------------------

@@ -1,0 +1,51 @@
+{
+ "app": "hotspot_ms",
+ "docstatus": 0,
+ "doctype": "Dock",
+ "idx": 0,
+ "items": [
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "wifi",
+   "link_to": "Hotspot Management",
+   "link_type": "Sidebar",
+   "title": "Hotspot Management"
+  },
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "router",
+   "link_to": "Network",
+   "link_type": "Sidebar",
+   "title": "Network"
+  },
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "ticket",
+   "link_to": "Access & Billing",
+   "link_type": "Sidebar",
+   "title": "Access & Billing"
+  },
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "megaphone",
+   "link_to": "Marketing",
+   "link_type": "Sidebar",
+   "title": "Marketing"
+  },
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "settings",
+   "link_to": "Administration",
+   "link_type": "Sidebar",
+   "title": "Administration"
+  }
+ ],
+ "name": "hotspot_ms",
+ "standard": 1,
+ "user": ""
+}
