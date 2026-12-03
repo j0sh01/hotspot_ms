@@ -26,7 +26,10 @@ case "$1" in
   show)
     case "$2" in
       network) printf "%s\n" "network.@device[0].type='bridge'" "network.@device[0].name='br-lan'" "network.lan=interface" ;;
-      wireless) printf "%s\n" "wireless.radio0=wifi-device" ;;
+      wireless)
+        printf "%s\n" "wireless.radio0=wifi-device"
+        [ "${UCI_EXTRA_IFACE:-0}" = "1" ] && printf "%s\n" "wireless.default_radio0=wifi-iface"
+        ;;
     esac
     ;;
   "-q")
@@ -40,6 +43,9 @@ case "$1" in
         "opennds.@opennds[0].fasport") printf '%s\n' "443" ;;
         network.lan.ipaddr) printf '%s\n' "192.168.10.1" ;;
         wireless.hotspot_ap.ssid) printf '%s\n' "${WIFI_STUB_SSID:-KiliGrid}" ;;
+        wireless.default_radio0.device) printf '%s\n' "radio0" ;;
+        wireless.default_radio0.mode) printf '%s\n' "ap" ;;
+        wireless.default_radio0.disabled) printf '%s\n' "0" ;;
         *) printf '%s\n' "192.168.10.1" ;;
       esac
     fi
@@ -65,6 +71,13 @@ if [ "$1" = "-o" ]; then
   for dev in ${IP_CANDIDATES:-}; do
     echo "3: $dev: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq_codel state UP"
   done
+  exit 0
+fi
+if [ "$1" = "-4" ]; then
+  # The live address must match the live interface, so it deliberately differs
+  # from the UCI value the stub returns for network.lan.ipaddr.
+  [ "${IP_NO_ADDR:-0}" = "1" ] ||
+    echo "5: br-lan    inet 10.10.0.1/22 brd 10.10.3.255 scope global br-lan"
   exit 0
 fi
 exit 0
@@ -99,15 +112,44 @@ STUB
 
 cat > "$STUB/ndsctl" <<'STUB'
 #!/bin/sh
+# NDSCTL_FAIL_FIRST=<n> fails the first n calls, to exercise the self-check
+# retry that covers openNDS binding its socket after a restart.
+if [ -n "${NDSCTL_FAIL_FIRST:-}" ]; then
+  count=0
+  [ -f "$NDSCTL_COUNT" ] && count=$(cat "$NDSCTL_COUNT")
+  count=$((count + 1))
+  printf '%s\n' "$count" > "$NDSCTL_COUNT"
+  [ "$count" -le "$NDSCTL_FAIL_FIRST" ] && exit 1
+fi
 exit 0
 STUB
 
 cat > "$STUB/iw" <<'STUB'
 #!/bin/sh
-echo "phy#0"
-echo "	Interface phy0-ap0"
-echo "		type AP"
-echo "		ssid ${WIFI_STUB_SSID:-KiliGrid}"
+case "$1" in
+  phy)
+    [ "${IW_NO_RADIO:-0}" = "1" ] || echo "Wiphy phy0"
+    ;;
+  list)
+    case "${IW_BANDS:-both}" in
+      5g) printf '%s\n' "\t* 5180 MHz [36] (20.0 dBm)" ;;
+      none) : ;;
+      *) printf '%s\n' "\t* 2412 MHz [1] (20.0 dBm)" "\t* 2437 MHz [6] (20.0 dBm)" "\t* 5180 MHz [36] (20.0 dBm)" ;;
+    esac
+    ;;
+  dev)
+    [ "${IW_NO_AP:-0}" = "1" ] && exit 0
+    printf '%s\n' "phy#0" "\tInterface phy0-ap0" "\t\ttype AP" "\t\tssid ${WIFI_STUB_SSID:-KiliGrid}"
+    ;;
+esac
+exit 0
+STUB
+
+cat > "$STUB/logread" <<'STUB'
+#!/bin/sh
+printf '%s\n' \
+  "daemon.err hostapd: Could not select hw_mode and channel. (-3)" \
+  "daemon.notice opennds: gatewayinterface br-lan not found"
 STUB
 
 cat > "$STUB/pgrep" <<'STUB'
@@ -133,6 +175,8 @@ export ROLLBACK_PATH="$WORK/sbin/hotspot-rollback"
 export HOTSPOT_NETWORK_LOG="$WORK/network_reload.log"
 export HOTSPOT_NETIFD_SETTLE=0
 export HOTSPOT_SELFCHECK_DELAY=0
+export HOTSPOT_RETRY_DELAY=0
+export NDSCTL_COUNT="$WORK/ndsctl.count"
 
 render() { # render <out> <mode> [overrides...]
     out="$1"; shift
@@ -229,6 +273,14 @@ else
     fail "full run exits 0 when every self-check passes" "status=$status out=$out"
 fi
 
+# The guest LAN check has to read the kernel. Reading network.lan.ipaddr from
+# UCI is what called a bridge with no address "up with IP 10.10.0.1".
+if printf '%s' "$out" | grep -q "br-lan up with IP       : 10.10.0.1"; then
+    pass "br-lan check reads the live address"
+else
+    fail "br-lan check reads the live address" "$out"
+fi
+
 assert_uci() { # assert_uci <label> <pattern>
     if grep -qF "$2" "$UCI_LOG"; then pass "$1"; else fail "$1" "missing: $2"; fi
 }
@@ -246,6 +298,18 @@ else
 fi
 assert_uci "radio channel/country are set" "uci set wireless.radio0.channel=6"
 assert_uci "radio country is set" "uci set wireless.radio0.country=TZ"
+
+# uci set takes the value literally. Single quotes inside the quoted argument
+# store the quotes, hostapd then sees band "'2g'" and never creates the AP -
+# which is exactly what happened on the first real provisioning run.
+assert_uci "radio band is stored bare" "uci set wireless.radio0.band=2g"
+assert_uci "radio HT mode is stored bare" "uci set wireless.radio0.htmode=HT20"
+assert_uci "radio is enabled with a bare value" "uci set wireless.radio0.disabled=0"
+if grep -q "wireless.radio0.band='" "$UCI_LOG"; then
+    fail "no quotes are stored in the radio band" "band was written with literal quotes"
+else
+    pass "no quotes are stored in the radio band"
+fi
 
 # A port-less bridge only comes up with bridge_empty.
 assert_uci "empty bridge is allowed to come up" "uci set network.@device[0].bridge_empty=1"
@@ -304,6 +368,59 @@ render "$script" "Wi-Fi only" >/dev/null 2>&1
 : > "$UCI_LOG"
 ( export UCI_OPENNDS_MISSING=1; run_script "$script" ) >/dev/null 2>&1
 assert_uci "openNDS section is created when the config has none" "uci set opennds.setup=opennds"
+
+# A 5 GHz-only radio (typical x86 mini PC card) rejects a 2.4 GHz channel and
+# hostapd then disables the AP, so the AP has to move to a channel it has.
+script="$WORK/five-ghz-only.sh"
+render "$script" "Wi-Fi only" >/dev/null 2>&1
+: > "$UCI_LOG"
+( export IW_BANDS=5g; run_script "$script" ) >/dev/null 2>&1
+assert_uci "5 GHz-only radio gets a 5 GHz channel" "uci set wireless.radio0.channel=36"
+if grep -q "wireless.radio0.channel=6" "$UCI_LOG"; then
+    fail "5 GHz-only radio is not left on channel 6" "channel 6 was written"
+else
+    pass "5 GHz-only radio is not left on channel 6"
+fi
+
+# A second enabled AP on the same radio makes hostapd fail to add its BSS and
+# disables the radio. The operator gets a warning naming it, not just a failed
+# AP check.
+script="$WORK/foreign-ap.sh"
+render "$script" "Wi-Fi only" >/dev/null 2>&1
+out=$( ( export UCI_EXTRA_IFACE=1; run_script "$script" ) )
+if printf '%s' "$out" | grep -q "AP 'default_radio0' is also enabled"; then
+    pass "a second AP on the radio is warned about"
+else
+    fail "a second AP on the radio is warned about" "$out"
+fi
+
+# openNDS is restarted at the end of the apply step, so an immediate ndsctl
+# failure must not be reported as a dead portal.
+script="$WORK/opennds-retry.sh"
+render "$script" "Wi-Fi only" >/dev/null 2>&1
+rm -f "$NDSCTL_COUNT"
+out=$( ( export NDSCTL_FAIL_FIRST=2; run_script "$script" ) )
+status=$?
+if [ "$status" -eq 0 ] && printf '%s' "$out" | grep -q "openNDS answering          : yes"; then
+    pass "openNDS self-check retries a slow start"
+else
+    fail "openNDS self-check retries a slow start" "status=$status out=$out"
+fi
+
+# A failed check has to explain itself: the operator cannot see the router from
+# here, so the reason and the logs belong in the output.
+script="$WORK/diagnose.sh"
+render "$script" "Wi-Fi only" >/dev/null 2>&1
+rm -f "$NDSCTL_COUNT"
+out=$( ( export IW_NO_AP=1 NDSCTL_FAIL_FIRST=999; run_script "$script" ) )
+status=$?
+if [ "$status" -ne 0 ] && printf '%s' "$out" | grep -q "wi-fi AP did not come up" &&
+    printf '%s' "$out" | grep -q "openNDS is not answering" &&
+    printf '%s' "$out" | grep -q "Could not select hw_mode"; then
+    pass "failed checks print a diagnosis"
+else
+    fail "failed checks print a diagnosis" "status=$status out=$out"
+fi
 
 # The agent has to be deployed, otherwise nothing ever reports back.
 if [ -f "$AGENT_PATH" ] && [ -s "$AGENT_PATH" ]; then

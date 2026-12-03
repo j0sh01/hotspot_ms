@@ -64,6 +64,7 @@ NETWORK_LOG="${HOTSPOT_NETWORK_LOG:-/var/log/hotspot_network_reload.log}"
 # Waits that a real run needs but tests should not pay for.
 NETIFD_SETTLE="${HOTSPOT_NETIFD_SETTLE:-2}"
 SELFCHECK_DELAY="${HOTSPOT_SELFCHECK_DELAY:-6}"
+RETRY_DELAY="${HOTSPOT_RETRY_DELAY:-2}"
 
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
@@ -71,6 +72,12 @@ DRY_RUN=0
 say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Does this box's radio have the given band? `iw list` prints one
+# "* <freq> MHz [<channel>]" line per supported channel, so the frequency
+# ranges identify the band without parsing driver output.
+wifi_has_2ghz() { iw list 2>/dev/null | grep -qE '\* 24[0-9][0-9] MHz'; }
+wifi_has_5ghz() { iw list 2>/dev/null | grep -qE '\* 5[0-9][0-9][0-9] MHz'; }
 
 prefix_to_netmask() {
 	_p="${1:-24}"
@@ -365,19 +372,37 @@ uci commit network
 # --- 3. Wi-Fi ---------------------------------------------------------------
 say "3/8 configuring Wi-Fi"
 if [ "$WIFI_ENABLED" = "1" ]; then
+	# A box with no wireless driver at all cannot host an AP. Say so here, not
+	# only as a bare "FAILED" at the end of the run.
+	if have iw && [ -z "$(iw phy 2>/dev/null)" ]; then
+		say "  WARNING: no Wi-Fi hardware found (iw phy lists no radio)."
+		say "           Install the driver kmod for the card, then re-run."
+	fi
 	# Use the first real radio rather than assuming radio0.
 	RADIO="$(uci show wireless 2>/dev/null |
 		sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p' | head -n1)"
 	RADIO="${RADIO:-radio0}"
+	# A 5 GHz-only card (common on x86 mini PCs) rejects a 2.4 GHz channel and
+	# hostapd then disables the AP, so move to a channel the radio really has.
+	if [ "$WIFI_CHANNEL" -le 14 ] 2>/dev/null && have iw &&
+		[ -n "$(iw phy 2>/dev/null)" ] && ! wifi_has_2ghz; then
+		if wifi_has_5ghz; then
+			say "  no 2.4 GHz band on this radio - using channel 36 instead of $WIFI_CHANNEL"
+			WIFI_CHANNEL=36
+		fi
+	fi
+	# `uci set key=value` takes the value literally: single quotes inside the
+	# double-quoted argument become part of the value ('2g'), hostapd then sees
+	# an unknown band/htmode and never creates the AP.
 	uci -q set "wireless.$RADIO=wifi-device"
-	uci set "wireless.$RADIO.disabled='0'"
+	uci set "wireless.$RADIO.disabled=0"
 	uci set "wireless.$RADIO.channel=$WIFI_CHANNEL"
 	uci set "wireless.$RADIO.country=$WIFI_COUNTRY"
-	uci set "wireless.$RADIO.htmode='HT20'"
+	uci set "wireless.$RADIO.htmode=HT20"
 	if [ "$WIFI_CHANNEL" -le 14 ] 2>/dev/null; then
-		uci set "wireless.$RADIO.band='2g'"
+		uci set "wireless.$RADIO.band=2g"
 	else
-		uci set "wireless.$RADIO.band='5g'"
+		uci set "wireless.$RADIO.band=5g"
 	fi
 
 	# The AP lives on a wifi-iface, not on the radio section. One managed
@@ -400,6 +425,19 @@ if [ "$WIFI_ENABLED" = "1" ]; then
 		uci -q delete wireless.hotspot_ap.key
 	fi
 	uci commit wireless
+	# Another enabled AP on the same radio is not ours, and when hostapd cannot
+	# add its BSS ("Resource busy") the whole radio - including our AP - is left
+	# disabled. Warn instead of deleting someone else's config.
+	for iface in $(uci show wireless 2>/dev/null |
+		sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+		[ "$iface" = "hotspot_ap" ] && continue
+		[ "$(uci -q get wireless."$iface".device)" = "$RADIO" ] || continue
+		[ "$(uci -q get wireless."$iface".mode)" = "ap" ] || continue
+		[ "$(uci -q get wireless."$iface".disabled)" = "1" ] && continue
+		say "  WARNING: AP '$iface' is also enabled on $RADIO and its BSS can stop"
+		say "           the whole radio from starting. If the AP check fails, run:"
+		say "           uci delete wireless.$iface && uci commit wireless && wifi reload"
+	done
 	say "  AP '$WIFI_SSID' on $RADIO, channel $WIFI_CHANNEL, $WIFI_ENCRYPTION"
 else
 	say "  Wi-Fi disabled on this Nas Device, skipping"
@@ -541,6 +579,7 @@ fi
 
 # --- 7. apply the new config (always detached + logged) ----------------------
 say "7/8 applying the network, wifi and openNDS config"
+: >"$NETWORK_LOG"
 {
 	if [ "$LAN_MODE" = "One-armed (bench)" ]; then
 		# The wire is both uplink and guest LAN, so a full restart is needed.
@@ -553,10 +592,26 @@ say "7/8 applying the network, wifi and openNDS config"
 	if [ "$WIFI_ENABLED" = "1" ] && have wifi; then
 		wifi reload
 	fi
-	# openNDS reads its UCI config only at start, and it needs the bridge to
-	# exist first - restart it once the network has been applied.
-	"$INITD/opennds" restart
-} >"$NETWORK_LOG" 2>&1 &
+} >>"$NETWORK_LOG" 2>&1 &
+apply_pid=$!
+# Wait (bounded) for the reload before starting openNDS. A wifi reload can take
+# several seconds, and openNDS exits at startup if its gateway interface is
+# briefly gone; without this wait the restart could also be skipped entirely.
+apply_waited=0
+while kill -0 "$apply_pid" 2>/dev/null && [ "$apply_waited" -lt 30 ]; do
+	sleep 1
+	apply_waited=$((apply_waited + 1))
+done
+if kill -0 "$apply_pid" 2>/dev/null; then
+	say "  network/wifi reload is still running after ${apply_waited}s - continuing"
+else
+	wait "$apply_pid" 2>/dev/null || true
+fi
+# openNDS reads its UCI config only at start, and only once the bridge exists.
+# It runs here, not in the detached block, so a failed restart is visible.
+if ! "$INITD/opennds" restart >>"$NETWORK_LOG" 2>&1; then
+	say "  WARNING: openNDS did not restart cleanly - see $NETWORK_LOG"
+fi
 say "  applied, log: $NETWORK_LOG"
 
 # --- 8. self-checks ---------------------------------------------------------
@@ -573,7 +628,7 @@ retry() { # retry <seconds> <command...>
 	while [ "$_attempts" -gt 0 ]; do
 		"$@" && return 0
 		_attempts=$((_attempts - 1))
-		[ "$_attempts" -gt 0 ] && sleep 2
+		[ "$_attempts" -gt 0 ] && sleep "$RETRY_DELAY"
 	done
 	return 1
 }
@@ -592,11 +647,14 @@ portal_is_up() {
 	wget -q -O /dev/null --timeout=5 "$PORTAL_URL/hotspot/login" 2>/dev/null
 }
 
+# "Up" has to mean the kernel has an address on the bridge. Reading the UCI
+# value reported 10.10.0.1 even when the address never landed, which is exactly
+# what hid openNDS's "br-lan is not up" crash loop.
 br_lan_up=0
-br_lan_ip=''
-if ip link show "$BRIDGE_NAME" >/dev/null 2>&1; then
+br_lan_ip="$(ip -4 -o addr show dev "$BRIDGE_NAME" 2>/dev/null |
+	awk '{print $4}' | cut -d/ -f1 | head -n1)"
+if ip link show "$BRIDGE_NAME" >/dev/null 2>&1 && [ -n "$br_lan_ip" ]; then
 	br_lan_up=1
-	br_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null)"
 fi
 
 ap_up=0
@@ -606,8 +664,12 @@ elif retry 10 ap_is_up; then
 	ap_up=1
 fi
 
+# openNDS binds its socket a moment after the restart above, so one immediate
+# ndsctl call reports a healthy daemon as failed.
+ndsctl_answers() { ndsctl status >/dev/null 2>&1; }
+
 opennds_answering=0
-if ndsctl status >/dev/null 2>&1; then
+if retry 20 ndsctl_answers; then
 	opennds_answering=1
 fi
 
@@ -626,6 +688,32 @@ ok_or_fail() {
 }
 bool() {
 	if [ "$1" = "1" ]; then printf 'true'; else printf 'false'; fi
+}
+
+# A failed check is diagnosed on the router, which the operator can see and we
+# cannot: hinting at a command to run is not the same as running it.
+say_lines() {
+	printf '%s\n' "$1" | while IFS= read -r line; do
+		[ -n "$line" ] && say "    $line"
+	done
+}
+
+diagnose_wifi() {
+	if have iw && [ -z "$(iw phy 2>/dev/null)" ]; then
+		say "    no radio at all: iw phy is empty (missing driver kmod?)"
+		return
+	fi
+	say "    radio  : $RADIO channel=$(uci -q get wireless."$RADIO".channel 2>/dev/null) band=$(uci -q get wireless."$RADIO".band 2>/dev/null)"
+	say "    ap     : $(uci -q get wireless.hotspot_ap.ssid 2>/dev/null) / $(uci -q get wireless.hotspot_ap.encryption 2>/dev/null)"
+	say_lines "$(iw dev 2>/dev/null | head -n 10)"
+	say_lines "$(logread -e hostapd 2>/dev/null | tail -n 6)"
+}
+
+diagnose_opennds() {
+	say "    config : enabled=$(uci -q get opennds.@opennds[0].enabled 2>/dev/null) iface=$(uci -q get opennds.@opennds[0].gatewayinterface 2>/dev/null) fas=$(uci -q get opennds.@opennds[0].fasremoteip 2>/dev/null):$(uci -q get opennds.@opennds[0].fasport 2>/dev/null)"
+	say_lines "$(ip -o link show dev "$BRIDGE_NAME" 2>/dev/null | head -n 2)"
+	say_lines "$(ndsctl status 2>&1 | head -n 3)"
+	say_lines "$(logread -e opennds 2>/dev/null | tail -n 6)"
 }
 
 say ""
@@ -669,8 +757,17 @@ fi
 
 say ""
 say "SOME SELF-CHECKS FAILED"
+if [ "$br_lan_up" != "1" ]; then
+	say "  guest LAN $BRIDGE_NAME has no IPv4 address:"
+	say_lines "$(ip -4 addr show dev "$BRIDGE_NAME" 2>&1 | head -n 5)"
+fi
 if [ "$WIFI_ENABLED" = "1" ] && [ "$ap_up" != "1" ]; then
-	say "  wifi     : wifi reload; logread -e hostapd | tail -n 20; iw dev"
+	say "  wi-fi AP did not come up:"
+	diagnose_wifi
+fi
+if [ "$opennds_answering" != "1" ]; then
+	say "  openNDS is not answering:"
+	diagnose_opennds
 fi
 if [ "$portal_reachable" != "1" ]; then
 	say "  portal   : wget -O /dev/null $PORTAL_URL/hotspot/login"

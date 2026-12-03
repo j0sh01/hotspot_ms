@@ -26,7 +26,7 @@
 
 set -u
 
-CONF=/etc/hotspot.conf
+CONF="${HOTSPOT_CONF:-/etc/hotspot.conf}"
 [ -f "$CONF" ] && . "$CONF"
 
 PORTAL_URL="${PORTAL_URL:-}"
@@ -34,6 +34,9 @@ NAS_IDENTIFIER="${NAS_IDENTIFIER:-}"
 NAS_SECRET="${NAS_SECRET:-}"
 POLL_INTERVAL="${POLL_INTERVAL:-20}"
 LOG_TAG="${LOG_TAG:-hotspot-agent}"
+OPENNDS_INIT="${OPENNDS_INIT:-/etc/init.d/opennds}"
+NDS_MISS_FILE="${HOTSPOT_NDS_MISS_FILE:-/tmp/hotspot_agent.nds_misses}"
+NDS_RESTART_FILE="${HOTSPOT_NDS_RESTART_FILE:-/tmp/hotspot_agent.nds_restarted_at}"
 
 log() {
 	if command -v logger >/dev/null 2>&1; then
@@ -75,6 +78,32 @@ api() {
 # Unwrap the envelope first, then index into the real payload.
 respmsg() {
 	printf '%s' "$1" | jsonfilter -e '@.message' 2>/dev/null || true
+}
+
+# openNDS starts at boot before the guest bridge exists (START=15 against
+# network's S20) and a Wi-Fi-only br-lan gets no carrier until the AP is up. It
+# can exhaust procd's respawns and leave the portal dead until someone restarts
+# it by hand. The agent runs after the network, so it puts the daemon back: only
+# after three silent cycles, and never more than once every five minutes.
+ensure_opennds() {
+	local misses=0 now=0 last=0
+	[ -f "$NDS_MISS_FILE" ] && misses=$(cat "$NDS_MISS_FILE" 2>/dev/null)
+	case "$misses" in '' | *[!0-9]*) misses=0 ;; esac
+	misses=$((misses + 1))
+	printf '%s' "$misses" >"$NDS_MISS_FILE" 2>/dev/null || true
+	[ "$misses" -ge 3 ] || return 0
+
+	now=$(date +%s 2>/dev/null)
+	case "$now" in '' | *[!0-9]*) now=0 ;; esac
+	[ -f "$NDS_RESTART_FILE" ] && last=$(cat "$NDS_RESTART_FILE" 2>/dev/null)
+	case "$last" in '' | *[!0-9]*) last=0 ;; esac
+	[ $((now - last)) -ge 300 ] || return 0
+
+	log "openNDS is not answering - restarting it"
+	if "$OPENNDS_INIT" restart >/dev/null 2>&1; then
+		printf '%s' "$now" >"$NDS_RESTART_FILE" 2>/dev/null || true
+		printf '0' >"$NDS_MISS_FILE" 2>/dev/null || true
+	fi
 }
 
 auth_query() {
@@ -135,9 +164,11 @@ apply_deauthorize() {
 
 	state="$(ndsctl json 2>/dev/null || true)"
 	if [ -z "$state" ]; then
+		ensure_opennds
 		[ "$VERBOSE" = "1" ] && log "openNDS is not answering, skipping cycle"
 		return 0
 	fi
+	printf '0' >"$NDS_MISS_FILE" 2>/dev/null || true
 
 	response="$(api router_sync "$(auth_query)&router_clients=$(urlencode "$state")")"
 	if [ -z "$response" ]; then

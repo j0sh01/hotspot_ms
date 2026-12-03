@@ -97,14 +97,18 @@ The **Dry Run Command** button on the form produces the same thing.
 4. Configures the guest LAN. `Wi-Fi only` reuses the stock empty `br-lan`
    (`bridge_empty`), `Dedicated NIC` bridges only the guest port.
 5. Configures the Wi-Fi AP: the radio gets country, channel and HT20; a
-   `wifi-iface` on `lan` carries the SSID, isolation and `none`/`psk2`.
+   `wifi-iface` on `lan` carries the SSID, isolation and `none`/`psk2`. A card
+   with no 2.4 GHz band is moved to channel 36 instead of failing to start.
 6. Configures DHCP and DNS on the guest LAN: pool start/size/lease from the
    form, IPv4 only (DHCPv6 and RA off), dnsmasq cache with 1.1.1.1 and 8.8.8.8.
 7. Configures the firewall zone and openNDS: the portal hostname is resolved to
    an IPv4 address for `fasremoteip` (and the script stops if it cannot), the
    walled garden is that IP plus the payment-provider hosts built server-side.
 8. Writes `/etc/hotspot.conf` (mode 0600), installs the agent and its init
-   script, then runs the self-checks and reports the result.
+   script, then runs the self-checks and reports the result. A failed Wi-Fi or
+   openNDS check prints the radio/hostapd or openNDS log lines that explain it.
+   The agent also restarts openNDS when it stops answering (at most once every
+   five minutes), which covers a boot where openNDS starts before the bridge.
 
 Re-running the script is safe: it is idempotent and issues the same UCI commands
 every time. The network reload is always detached and logged to
