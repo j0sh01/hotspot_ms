@@ -2384,13 +2384,15 @@ def sync_session_usage(
         if not mac:
             continue
 
-        # Find open session for this MAC (matching this NAS or unset)
+        # Find the open session for this MAC on this NAS (or one with no NAS
+        # recorded). A filter value of None inside "in" cannot work: SQL's
+        # NULL never matches IN, so a session opened without a nas_device was
+        # skipped and its usage never recorded.
         sessions = frappe.get_all(
             "Hotspot Session",
             filters=[
                 ["mac_address", "=", mac],
                 ["session_status", "=", "Open"],
-                ["nas_device", "in", [nas_doc.name, "", None]],
             ],
             fields=[
                 "name",
@@ -2401,9 +2403,15 @@ def sync_session_usage(
                 "ip_address",
                 "customer",
             ],
-            limit=1,
+            limit=5,
+            order_by="creation desc",
             ignore_permissions=True,
         )
+        sessions = [
+            row
+            for row in sessions
+            if not row.get("nas_device") or row.get("nas_device") == nas_doc.name
+        ][:1]
         if not sessions:
             # ZOMBIE HUNTER: The router reported a MAC, but Frappe ignored it because it's expired.
             # We must actively force them back onto the router's Hit List to kill them!
@@ -2514,16 +2522,34 @@ def sync_session_usage(
     return _success("Session usage synchronized", updated_sessions=updated_count)
 
 
-_COUNTER_ALIASES = {
-    "upload": ("upload_this_session", "upload", "input_octets", "upload_bytes"),
-    "download": ("download_this_session", "download", "output_octets", "download_bytes"),
+# openNDS prints session traffic in kB: src/util.c divides the iptables byte
+# counters by 1024 before printing download_this_session/upload_this_session.
+# Reading those as octets made every session look 1024x smaller than it was, so
+# usage sat at 0.00 MB and a voucher with a data cap could never reach it. The
+# other names are plain byte counters from other producers and stay unscaled.
+_COUNTER_SOURCES = {
+    "upload": (
+        ("upload_this_session", 1024),
+        ("upload", 1),
+        ("input_octets", 1),
+        ("upload_bytes", 1),
+    ),
+    "download": (
+        ("download_this_session", 1024),
+        ("download", 1),
+        ("output_octets", 1),
+        ("download_bytes", 1),
+    ),
 }
 
 
-def _pick(client: dict[str, Any], keys: tuple[str, ...]) -> Any:
-    for key in keys:
-        if client.get(key) is not None:
-            return client[key]
+def _counter_octets(client: dict[str, Any], kind: str) -> int:
+    """One client's traffic in true octets, whichever counter name it uses."""
+    for key, scale in _COUNTER_SOURCES[kind]:
+        value = client.get(key)
+        if value is None:
+            continue
+        return int(flt(value) * scale)
     return 0
 
 
@@ -2573,8 +2599,8 @@ def _records_from_router_state(router_clients: Any) -> list[dict[str, Any]]:
         records.append(
             {
                 "mac_address": mac,
-                "input_octets": _pick(client, _COUNTER_ALIASES["upload"]),
-                "output_octets": _pick(client, _COUNTER_ALIASES["download"]),
+                "input_octets": _counter_octets(client, "upload"),
+                "output_octets": _counter_octets(client, "download"),
             }
         )
     return records

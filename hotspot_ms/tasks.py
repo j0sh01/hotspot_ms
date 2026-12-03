@@ -246,6 +246,11 @@ def _safe_int(value: Any) -> int:
 		return 0
 
 
+def _session_octets(client: dict[str, Any], key: str) -> int:
+	"""openNDS prints download/upload_this_session in kB, so scale to bytes."""
+	return _safe_int(flt(client.get(key)) * 1024)
+
+
 def _fetch_router_clients(router) -> tuple[str, dict[str, Any] | None, str]:
 	"""SSH one router and return its openNDS client map.
 
@@ -321,8 +326,8 @@ def sync_all_routers_data() -> dict[str, int]:
 					"mac_address": mac,
 					"ip_address": client.get("ip"),
 					"nas_device": router.name,
-					"download_bytes": _safe_int(client.get("download_this_session")),
-					"upload_bytes": _safe_int(client.get("upload_this_session")),
+					"download_bytes": _session_octets(client, "download_this_session"),
+					"upload_bytes": _session_octets(client, "upload_this_session"),
 					"connected_since": now,
 				}
 			).insert(ignore_permissions=True)
