@@ -212,9 +212,16 @@ def test_opennds_uses_the_resolved_portal_ip():
     assert 'uci set opennds.@opennds[0].fasremotefqdn="$PORTAL_HOST"' in script
     # fas_secure_enabled is 4 for an https portal.
     assert 'FAS_SECURE="4"' in script
-    # The walled garden is built from the IP plus the configured gateway hosts.
-    assert 'walled_garden="$PORTAL_IP"' in script
+    # Payment hosts are allowed pre-authentication with real openNDS options.
+    assert (
+        'uci add_list opennds.@opennds[0].preauthenticated_users="allow tcp port 443 to $host"'
+        in script
+    )
     assert 'PAYMENT_HOSTS="api.snippe.sh"' in script
+    # A section must never be recreated by anonymous index - uci cannot do that,
+    # which silently left every option at its default.
+    assert "uci set opennds.@opennds[0]=opennds" not in script
+    assert "uci set opennds.setup=opennds" in script
 
 
 def test_wan_is_autodetected_unless_pinned():

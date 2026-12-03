@@ -59,6 +59,7 @@ HOTSPOT_CONF="${HOTSPOT_CONF:-/etc/hotspot.conf}"
 INITD="${INITD:-/etc/init.d}"
 AGENT_PATH="${AGENT_PATH:-/usr/sbin/hotspot_agent.sh}"
 ROLLBACK_PATH="${ROLLBACK_PATH:-/usr/sbin/hotspot-rollback}"
+NETWORK_LOG="${HOTSPOT_NETWORK_LOG:-/var/log/hotspot_network_reload.log}"
 
 # Waits that a real run needs but tests should not pay for.
 NETIFD_SETTLE="${HOTSPOT_NETIFD_SETTLE:-2}"
@@ -295,7 +296,7 @@ if [ "$WIFI_ENABLED" = "1" ]; then
 		say "  wireless packages were just installed - restarting netifd (detached)"
 		(
 			"$INITD/network" restart
-		) >/var/log/hotspot_network_reload.log 2>&1 &
+		) >"$NETWORK_LOG" 2>&1 &
 		sleep "$NETIFD_SETTLE"
 	fi
 fi
@@ -448,8 +449,15 @@ if [ -z "$PORTAL_IP" ]; then
 fi
 say "  $PORTAL_HOST -> $PORTAL_IP"
 
-uci -q delete opennds.@opennds[0]
-uci set opennds.@opennds[0]=opennds
+# openNDS reads exactly one `config opennds` section. Never delete it and
+# recreate it by anonymous index: uci cannot create a section that way, so
+# `opennds.@opennds[0]=opennds` fails with "Invalid argument" and every write
+# below silently keeps the openNDS defaults (no FAS, no portal). Create a
+# named section only when the config has none.
+if ! uci -q get opennds.@opennds[0] >/dev/null 2>&1; then
+	uci set opennds.setup=opennds
+fi
+
 uci set opennds.@opennds[0].enabled='1'
 uci set opennds.@opennds[0].gatewayinterface="$BRIDGE_NAME"
 uci set opennds.@opennds[0].gatewayname="$NAS_IDENTIFIER"
@@ -458,22 +466,31 @@ uci set opennds.@opennds[0].fasremoteip="$PORTAL_IP"
 uci set opennds.@opennds[0].fasremotefqdn="$PORTAL_HOST"
 uci set opennds.@opennds[0].fasport="$PORTAL_PORT"
 uci set opennds.@opennds[0].faspath='/hotspot/login'
-uci set opennds.@opennds[0].fassecureenabled="$FAS_SECURE"
+uci set opennds.@opennds[0].fas_secure_enabled="$FAS_SECURE"
 uci set opennds.@opennds[0].faskey="$FAS_KEY"
-uci set opennds.@opennds[0].max_clients="$MAX_CLIENTS"
-uci set opennds.@opennds[0].session_timeout="$SESSION_TIMEOUT"
+uci set opennds.@opennds[0].maxclients="$MAX_CLIENTS"
+uci set opennds.@opennds[0].sessiontimeout="$SESSION_TIMEOUT"
 
 # Walled garden = the portal itself plus only the payment hosts the browser
-# must reach to finish a purchase. Built server-side from Hotspot Settings.
+# must reach to finish a purchase. Rebuild the list so re-runs do not stack
+# duplicates.
+uci -q delete opennds.@opennds[0].preauthenticated_users
+uci add_list opennds.@opennds[0].preauthenticated_users="allow tcp port $PORTAL_PORT to $PORTAL_IP"
 walled_garden="$PORTAL_IP"
 if [ -n "$PAYMENT_HOSTS" ]; then
 	for host in $(printf '%s' "$PAYMENT_HOSTS" | tr ',' ' '); do
+		uci add_list opennds.@opennds[0].preauthenticated_users="allow tcp port 443 to $host"
 		walled_garden="$walled_garden $host"
 	done
 fi
-uci set opennds.@opennds[0].walled_garden="$walled_garden"
 uci commit opennds
-say "  openNDS -> $PORTAL_IP:$PORTAL_PORT, walled garden: $walled_garden"
+
+# A dormant or half-written openNDS still answers ndsctl, so the self-check
+# would call it healthy. Verify the config actually landed.
+if [ "$(uci -q get opennds.@opennds[0].fasport 2>/dev/null)" != "$PORTAL_PORT" ]; then
+	die "openNDS config did not save (uci get opennds.@opennds[0].fasport). Check /etc/config/opennds and re-run."
+fi
+say "  openNDS -> $PORTAL_IP:$PORTAL_PORT, walled garden:$walled_garden"
 
 # --- 6. agent ---------------------------------------------------------------
 say "6/8 deploying the status agent"
@@ -522,8 +539,8 @@ fi
 "$INITD/hotspot_agent" enable 2>/dev/null || true
 "$INITD/hotspot_agent" start 2>/dev/null || true
 
-# --- 7. network reload (always detached + logged) ----------------------------
-say "7/8 reloading the network stack"
+# --- 7. apply the new config (always detached + logged) ----------------------
+say "7/8 applying the network, wifi and openNDS config"
 {
 	if [ "$LAN_MODE" = "One-armed (bench)" ]; then
 		# The wire is both uplink and guest LAN, so a full restart is needed.
@@ -531,12 +548,49 @@ say "7/8 reloading the network stack"
 	else
 		"$INITD/network" reload
 	fi
-} >/var/log/hotspot_network_reload.log 2>&1 &
-say "  reload started, logged to /var/log/hotspot_network_reload.log"
+	# A network reload does not restart hostapd, so the AP would keep running
+	# with the old (or no) config until the box is rebooted.
+	if [ "$WIFI_ENABLED" = "1" ] && have wifi; then
+		wifi reload
+	fi
+	# openNDS reads its UCI config only at start, and it needs the bridge to
+	# exist first - restart it once the network has been applied.
+	"$INITD/opennds" restart
+} >"$NETWORK_LOG" 2>&1 &
+say "  applied, log: $NETWORK_LOG"
 
 # --- 8. self-checks ---------------------------------------------------------
 say "8/8 running self-checks"
 sleep "$SELFCHECK_DELAY"
+
+# The services above come up asynchronously, so retry briefly before declaring
+# a check failed - a router that is still starting would otherwise be reported
+# as broken.
+retry() { # retry <seconds> <command...>
+	_attempts=$(($1 / 2))
+	[ "$_attempts" -ge 1 ] || _attempts=1
+	shift
+	while [ "$_attempts" -gt 0 ]; do
+		"$@" && return 0
+		_attempts=$((_attempts - 1))
+		[ "$_attempts" -gt 0 ] && sleep 2
+	done
+	return 1
+}
+
+ap_is_up() {
+	# An AP interface must exist, and the configured SSID must be on it.
+	if have iw; then
+		iw dev 2>/dev/null | grep -q 'type AP' &&
+			iw dev 2>/dev/null | grep -qF "$WIFI_SSID"
+	else
+		[ "$(uci -q get wireless.hotspot_ap.ssid 2>/dev/null)" = "$WIFI_SSID" ]
+	fi
+}
+
+portal_is_up() {
+	wget -q -O /dev/null --timeout=5 "$PORTAL_URL/hotspot/login" 2>/dev/null
+}
 
 br_lan_up=0
 br_lan_ip=''
@@ -546,17 +600,9 @@ if ip link show "$BRIDGE_NAME" >/dev/null 2>&1; then
 fi
 
 ap_up=0
-if [ "$WIFI_ENABLED" = "1" ]; then
-	# An AP interface must exist, and the configured SSID must be the one on it.
-	if have iw; then
-		if iw dev 2>/dev/null | grep -q 'type AP' &&
-			iw dev 2>/dev/null | grep -qF "$WIFI_SSID"; then
-			ap_up=1
-		fi
-	elif [ "$(uci -q get wireless.hotspot_ap.ssid 2>/dev/null)" = "$WIFI_SSID" ]; then
-		ap_up=1
-	fi
-else
+if [ "$WIFI_ENABLED" != "1" ]; then
+	ap_up=1
+elif retry 10 ap_is_up; then
 	ap_up=1
 fi
 
@@ -571,7 +617,7 @@ if pgrep -f hotspot_agent.sh >/dev/null 2>&1; then
 fi
 
 portal_reachable=0
-if wget -q -O /dev/null --timeout=8 "$PORTAL_URL/hotspot/login" 2>/dev/null; then
+if retry 8 portal_is_up; then
 	portal_reachable=1
 fi
 
@@ -623,7 +669,13 @@ fi
 
 say ""
 say "SOME SELF-CHECKS FAILED"
-say "  log      : /var/log/hotspot_network_reload.log"
+if [ "$WIFI_ENABLED" = "1" ] && [ "$ap_up" != "1" ]; then
+	say "  wifi     : wifi reload; logread -e hostapd | tail -n 20; iw dev"
+fi
+if [ "$portal_reachable" != "1" ]; then
+	say "  portal   : wget -O /dev/null $PORTAL_URL/hotspot/login"
+fi
+say "  log      : $NETWORK_LOG"
 say "  undo     : $ROLLBACK_PATH"
 say "  re-run   : copy a fresh command from the Nas Device record"
 exit 1

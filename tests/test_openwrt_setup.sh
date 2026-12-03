@@ -33,6 +33,11 @@ case "$1" in
     # -q get <key>
     if [ "$2" = "get" ]; then
       case "$3" in
+        "opennds.@opennds[0]")
+          [ "${UCI_OPENNDS_MISSING:-0}" = "1" ] && exit 1
+          printf '%s\n' "opennds"
+          ;;
+        "opennds.@opennds[0].fasport") printf '%s\n' "443" ;;
         network.lan.ipaddr) printf '%s\n' "192.168.10.1" ;;
         wireless.hotspot_ap.ssid) printf '%s\n' "${WIFI_STUB_SSID:-KiliGrid}" ;;
         *) printf '%s\n' "192.168.10.1" ;;
@@ -125,6 +130,7 @@ export HOTSPOT_CONF="$WORK/etc/hotspot.conf"
 export INITD="$WORK/initd"
 export AGENT_PATH="$WORK/sbin/hotspot_agent.sh"
 export ROLLBACK_PATH="$WORK/sbin/hotspot-rollback"
+export HOTSPOT_NETWORK_LOG="$WORK/network_reload.log"
 export HOTSPOT_NETIFD_SETTLE=0
 export HOTSPOT_SELFCHECK_DELAY=0
 
@@ -272,10 +278,32 @@ else
     pass "fasremoteip is not a hostname"
 fi
 assert_uci "fasremotefqdn keeps the name" "uci set opennds.@opennds[0].fasremotefqdn=portal.example.com"
-assert_uci "fas_secure_enabled comes from the renderer" "uci set opennds.@opennds[0].fassecureenabled=4"
-assert_uci "walled garden starts from the portal IP" "203.0.113.10"
+assert_uci "fas_secure_enabled comes from the renderer" "uci set opennds.@opennds[0].fas_secure_enabled=4"
+assert_uci "max clients uses the openNDS option name" "uci set opennds.@opennds[0].maxclients=140"
+assert_uci "session timeout uses the openNDS option name" "uci set opennds.@opennds[0].sessiontimeout=1440"
+assert_uci "payment hosts are a preauth rule" "uci add_list opennds.@opennds[0].preauthenticated_users=allow tcp port 443 to api.snippe.sh"
+if grep -q "opennds.@opennds\[0\]=opennds" "$UCI_LOG"; then
+    fail "openNDS section is not recreated by anonymous index" "opennds.@opennds[0] was assigned"
+else
+    pass "openNDS section is not recreated by anonymous index"
+fi
+assert_uci "portal is reachable pre-authentication" "uci add_list opennds.@opennds[0].preauthenticated_users=allow tcp port 443 to 203.0.113.10"
 assert_uci "walled garden carries the gateway hosts" "api.snippe.sh"
+if grep -q "walled_garden" "$UCI_LOG"; then
+    fail "no invented openNDS options" "walled_garden is not an openNDS option"
+else
+    pass "no invented openNDS options"
+fi
 assert_uci "gateway interface is the bridge" "uci set opennds.@opennds[0].gatewayinterface=br-lan"
+
+# Some images ship no `config opennds` section at all. The script has to create
+# a named one, otherwise every option below fails with "uci: Invalid argument"
+# and openNDS silently keeps its defaults (no FAS, no portal).
+script="$WORK/opennds-missing.sh"
+render "$script" "Wi-Fi only" >/dev/null 2>&1
+: > "$UCI_LOG"
+( export UCI_OPENNDS_MISSING=1; run_script "$script" ) >/dev/null 2>&1
+assert_uci "openNDS section is created when the config has none" "uci set opennds.setup=opennds"
 
 # The agent has to be deployed, otherwise nothing ever reports back.
 if [ -f "$AGENT_PATH" ] && [ -s "$AGENT_PATH" ]; then
