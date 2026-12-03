@@ -143,12 +143,15 @@ def close_expired_or_used_sessions() -> dict[str, int]:
 			session.terminate_cause = base_cause
 
 		# A free plan with an end gate stays pending until the exit ad is
-		# watched, so the next free claim cannot skip it.
+		# watched, so the next free claim cannot skip it. When the plan only
+		# grants one slice per day there is no next slice to gate, so the
+		# session simply completes.
 		plan_doc = _get_plan_safe(voucher.plan)
 		end_gate_required = bool(
 			plan_doc
 			and cint(plan_doc.is_free)
 			and cint(plan_doc.ad_gate_end)
+			and cint(plan_doc.max_slices_per_day or 1) > 1
 			and not cint(session.end_ad_seen)
 		)
 		session.gate_state = "End Pending" if end_gate_required else "Complete"
@@ -160,7 +163,7 @@ def close_expired_or_used_sessions() -> dict[str, int]:
 		# Determine if the voucher itself should be expired
 		should_expire_voucher = is_expired
 		if is_slice_expired and voucher.plan:
-			max_slices = cint(frappe.db.get_value("Hotspot Plan", voucher.plan, "max_slices_per_day")) or 4
+			max_slices = cint(frappe.db.get_value("Hotspot Plan", voucher.plan, "max_slices_per_day")) or 1
 			if cint(voucher.ad_slices_used) < max_slices:
 				should_expire_voucher = False
 

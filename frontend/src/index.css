@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:host {
+  display: block;
+  height: 100%;
+}
+
+.network-dashboard-root {
+  min-height: 100%;
+  background: var(--surface-gray-1, #f8f8f8);
+  color: var(--ink-gray-9, #171717);
+}
+
+/* Keep long router and MAC values readable without stretching tables. */
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}

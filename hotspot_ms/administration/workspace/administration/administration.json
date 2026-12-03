@@ -1,6 +1,6 @@
 {
  "charts": [],
- "content": "[{\"id\":\"s0\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Hotspot Settings\",\"col\":3}},{\"id\":\"s1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Snippe Settings\",\"col\":3}},{\"id\":\"s2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"PesaPal Settings\",\"col\":3}},{\"id\":\"s3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Radius Profile\",\"col\":3}},{\"id\":\"sp\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"c4\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuration\",\"col\":6}},{\"id\":\"c5\",\"type\":\"card\",\"data\":{\"card_name\":\"Payments\",\"col\":6}}]",
+ "content": "[{\"id\":\"s0\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Hotspot Settings\",\"col\":3}},{\"id\":\"s1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Snippe Settings\",\"col\":3}},{\"id\":\"s2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"PesaPal Settings\",\"col\":3}},{\"id\":\"sp\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"c4\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuration\",\"col\":6}},{\"id\":\"c5\",\"type\":\"card\",\"data\":{\"card_name\":\"Payments\",\"col\":6}}]",
  "custom_blocks": [],
  "docstatus": 0,
  "doctype": "Workspace",
@@ -26,17 +26,6 @@
    "label": "Hotspot Settings",
    "link_count": 0,
    "link_to": "Hotspot Settings",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "dependencies": "",
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Radius Profile",
-   "link_count": 0,
-   "link_to": "Radius Profile",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -101,13 +90,6 @@
    "doc_view": "List",
    "label": "PesaPal Settings",
    "link_to": "PesaPal Settings",
-   "type": "DocType"
-  },
-  {
-   "color": "Purple",
-   "doc_view": "List",
-   "label": "Radius Profile",
-   "link_to": "Radius Profile",
    "type": "DocType"
   }
  ],

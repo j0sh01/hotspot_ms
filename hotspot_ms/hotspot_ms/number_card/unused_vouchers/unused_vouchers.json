@@ -7,7 +7,7 @@
  "dynamic_filters_json": "[]",
  "filters_json": "[[\"Hotspot Voucher\",\"status\",\"=\",\"New\"]]",
  "function": "Count",
- "is_public": 0,
+ "is_public": 1,
  "is_standard": 1,
  "label": "Unused Vouchers",
  "module": "Hotspot MS",

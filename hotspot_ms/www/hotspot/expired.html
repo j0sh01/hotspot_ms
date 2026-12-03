@@ -55,11 +55,16 @@
         <span id="end-gate-timer" class="badge">{{ _("Unlock in") }} 8s</span>
       </div>
       <div class="adwall-stage">
-        <video id="end-gate-video" class="hidden" playsinline muted controls></video>
-        <img id="end-gate-image" class="hidden" src="" alt="" />
+        <video id="end-gate-video" class="hidden" playsinline muted></video>
+        <p id="end-gate-video-caption" class="adwall-caption hidden"></p>
+        <div id="end-gate-carousel" class="adwall-carousel hidden">
+          <img id="end-gate-carousel-image" src="" alt="" />
+          <p id="end-gate-carousel-caption" class="adwall-caption"></p>
+          <div id="end-gate-dots" class="adwall-dots"></div>
+        </div>
         <div id="end-gate-text" class="adwall-text hidden">
           <h3 id="end-gate-text-title" class="plan-name"></h3>
-          <p class="small muted">{{ _("Your free access is supported by local advertisers.") }}</p>
+          <p id="end-gate-text-body" class="adwall-body"></p>
         </div>
       </div>
       <a id="end-gate-cta" class="btn btn-block hidden" href="#" target="_blank" rel="noopener">{{ _("Learn more") }}</a>
@@ -99,12 +104,19 @@
 
       var timerEl = document.getElementById("end-gate-timer");
       var video = document.getElementById("end-gate-video");
-      var image = document.getElementById("end-gate-image");
+      var videoCaption = document.getElementById("end-gate-video-caption");
+      var carousel = document.getElementById("end-gate-carousel");
+      var carouselImage = document.getElementById("end-gate-carousel-image");
+      var carouselCaption = document.getElementById("end-gate-carousel-caption");
+      var dots = document.getElementById("end-gate-dots");
       var textBox = document.getElementById("end-gate-text");
       var textTitle = document.getElementById("end-gate-text-title");
+      var textBody = document.getElementById("end-gate-text-body");
       var cta = document.getElementById("end-gate-cta");
       var unlock = document.getElementById("end-gate-unlock");
       var feedback = document.getElementById("end-gate-feedback");
+      var startedAt = Date.now();
+      var intervals = [];
 
       function getDeviceToken() {
         try {
@@ -155,6 +167,8 @@
       }
 
       function readyToUnlock() {
+        for (var i = 0; i < intervals.length; i++) window.clearInterval(intervals[i]);
+        intervals = [];
         timerEl.textContent = __("Completed");
         timerEl.classList.add("badge-ok");
         unlock.disabled = false;
@@ -162,46 +176,83 @@
       }
 
       function showAd(ad) {
+        textTitle.textContent = ad.title || __("Sponsor");
+        textBody.textContent = ad.text || __("Your free access is supported by local advertisers.");
+        videoCaption.textContent = ad.text || "";
+        cta.textContent = ad.cta_label || __("Learn more");
         if (ad.cta_url) {
           cta.href = ad.cta_url;
           cta.classList.remove("hidden");
         }
 
-        var duration = 8;
+        var images = (ad.images || []).slice();
+        if (!images.length && ad.image) images = [ad.image];
+        if (!images.length && ad.ad_type === "Image Carousel" && ad.video_file) {
+          images = [ad.video_file];
+        }
+
         if (ad.ad_type === "Video" && ad.video_file) {
           video.src = ad.video_file;
           video.classList.remove("hidden");
+          if (ad.text) videoCaption.classList.remove("hidden");
+          video.controls = false;
           video.muted = false;
+          timerEl.textContent = __("Playing") + "…";
+          video.onended = readyToUnlock;
+          video.onclick = function () { video.play().catch(function () {}); };
+          video.onerror = function () {
+            video.classList.add("hidden");
+            videoCaption.classList.add("hidden");
+            textBox.classList.remove("hidden");
+            var fallbackSeconds = Math.max(5, Number(ad.min_watch_seconds) || 8);
+            timerEl.textContent = __("Sponsor unavailable");
+            intervals.push(window.setInterval(function () {
+              fallbackSeconds -= 1;
+              if (fallbackSeconds <= 0) readyToUnlock();
+              else timerEl.textContent = __("Continue in") + " " + fallbackSeconds + "s";
+            }, 1000));
+          };
+          video.ontimeupdate = function () {
+            if (!video.duration || !isFinite(video.duration)) return;
+            var left = Math.max(Math.ceil(video.duration - video.currentTime), 0);
+            if (left > 0) timerEl.textContent = __("Ends in") + " " + left + "s";
+          };
           var playPromise = video.play();
           if (playPromise !== undefined) {
-            playPromise.catch(function () { video.muted = true; video.play(); });
+            playPromise.catch(function () { video.muted = true; video.play().catch(function () {}); });
           }
-          video.onloadedmetadata = function () {
-            if (video.duration && video.duration > 0) duration = Math.min(Math.round(video.duration), 120);
-          };
-        } else if (ad.ad_type === "Image Carousel" && ad.video_file) {
-          image.src = ad.video_file;
-          image.classList.remove("hidden");
-          duration = 10;
+        } else if (ad.ad_type === "Image Carousel" && images.length) {
+          carousel.classList.remove("hidden");
+          var slide = 0;
+          for (var i = 0; i < images.length; i++) {
+            var dot = document.createElement("span");
+            dot.className = "adwall-dot";
+            dots.appendChild(dot);
+          }
+          function paint() {
+            carouselImage.src = images[slide];
+            carouselCaption.textContent = ad.text || "";
+            timerEl.textContent = __("Slide") + " " + (slide + 1) + " / " + images.length;
+            for (var j = 0; j < dots.children.length; j++) {
+              dots.children[j].className = "adwall-dot" + (j === slide ? " is-active" : "");
+            }
+          }
+          paint();
+          intervals.push(window.setInterval(function () {
+            slide += 1;
+            if (slide >= images.length) { readyToUnlock(); return; }
+            paint();
+          }, 5000));
         } else {
-          textTitle.textContent = ad.title || __("Sponsor");
           textBox.classList.remove("hidden");
-        }
-
-        if (ad.min_watch_seconds) {
-          duration = Number(ad.min_watch_seconds) || duration;
-        }
-
-        function tick() {
-          if (duration > 0) {
-            timerEl.textContent = __("Unlock in") + " " + duration + "s";
+          var duration = Math.max(5, Number(ad.min_watch_seconds) || 8);
+          timerEl.textContent = __("Unlock in") + " " + duration + "s";
+          intervals.push(window.setInterval(function () {
             duration -= 1;
-            window.setTimeout(tick, 1000);
-          } else {
-            readyToUnlock();
-          }
+            if (duration <= 0) readyToUnlock();
+            else timerEl.textContent = __("Unlock in") + " " + duration + "s";
+          }, 1000));
         }
-        tick();
 
         unlock.onclick = function () {
           unlock.disabled = true;
@@ -211,7 +262,8 @@
             voucher_code: config.voucher_code,
             session_id: config.session_id,
             ad_id: ad.name,
-            device_token: deviceToken
+            device_token: deviceToken,
+            watched_seconds: Math.max(1, Math.round((Date.now() - startedAt) / 1000))
           })
             .then(function (done) {
               if (!done.ok) {

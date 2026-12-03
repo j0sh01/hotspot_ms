@@ -35,6 +35,17 @@
     .ad-badge-amber{background:#fef3c7;color:#92400e}
     .ad-badge-slate{background:#f1f5f9;color:#64748b}
     .chart-bar{border-radius:.25rem .25rem 0 0;background:#1e3a8a;min-height:4px;transition:height .4s}
+    .hidden{display:none!important}
+    .ad-textarea{width:100%;min-height:5.5rem;padding:.75rem 1rem;border-radius:.5rem;border:1px solid #cbd5e1;background:#fff;font-size:.875rem;color:#0f172a;outline:none;resize:vertical;font-family:inherit}
+    .ad-textarea:focus{border-color:#1e3a8a;box-shadow:0 0 0 3px rgba(30,58,138,.12)}
+    .ad-thumbs{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.625rem}
+    .ad-thumb{width:4.5rem;height:3.25rem;object-fit:cover;border-radius:.375rem;border:1px solid #e2e8f0}
+    .preview-stage{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:13rem;background:#111;color:#eee;overflow:hidden}
+    .preview-stage video,.preview-stage img{display:block;width:100%;max-height:45vh;object-fit:contain}
+    .preview-body{padding:1.25rem;text-align:center}
+    .preview-body h3{margin:0 0 .375rem;font-size:1rem;font-weight:800}
+    .preview-body p{margin:0;font-size:.8125rem;line-height:1.55;color:#475569;white-space:pre-line}
+    .preview-caption{padding:.5rem 1rem;font-size:.75rem;font-weight:600;color:#e5e7eb;text-align:center}
     @media(max-width:640px){.sm-hide{display:none!important}}
   </style>
 </head>
@@ -142,6 +153,7 @@
               <th class="ad-label sm-hide" style="padding:.75rem 1.5rem;text-align:left">Type</th>
               <th class="ad-label" style="padding:.75rem 1.5rem;text-align:left">Status</th>
               <th class="ad-label" style="padding:.75rem 1.5rem;text-align:left">Progress</th>
+              <th class="ad-label" style="padding:.75rem 1.5rem;text-align:left">Preview</th>
             </tr>
           </thead>
           <tbody id="tbl-body"></tbody>
@@ -167,9 +179,14 @@
         <label class="ad-label">Ad Format</label>
         <select id="c-format" class="ad-input ad-select" onchange="onFormatChange()">
           <option value="Video">Video (Max 2 min)</option>
-          <option value="Image Carousel">Image Banner</option>
+          <option value="Image Carousel">Image Carousel</option>
           <option value="Text">Text Only</option>
         </select>
+      </div>
+      <div style="margin-bottom:1rem">
+        <label class="ad-label">Ad Text</label>
+        <textarea id="c-text" class="ad-textarea" placeholder="Tell guests what you offer…"></textarea>
+        <p id="c-text-hint" class="text-xs text-slate-400" style="margin-top:.25rem">Required for text ads; used as the caption on media ads.</p>
       </div>
       <div id="c-file-group" style="margin-bottom:1rem">
         <label class="ad-label">Upload Asset</label>
@@ -178,6 +195,7 @@
           <p id="c-file-hint" class="text-xs text-slate-400" style="margin-top:.25rem">.mp4 video up to 50 MB</p>
           <input type="file" id="c-file" onchange="onFileSelect()">
         </div>
+        <div id="c-thumbs" class="ad-thumbs"></div>
         <p id="c-file-name" class="text-xs font-semibold text-green-600" style="margin-top:.5rem"></p>
       </div>
       <div style="margin-bottom:1rem">
@@ -185,10 +203,15 @@
         <input id="c-cta" type="url" placeholder="https://wa.me/255789968024" class="ad-input">
       </div>
       <div style="margin-bottom:1.5rem">
+        <label class="ad-label">CTA Button Label</label>
+        <input id="c-cta-label" type="text" placeholder="Learn more" class="ad-input">
+      </div>
+      <div style="margin-bottom:1.5rem">
         <label class="ad-label">Views Quota</label>
         <input id="c-quota" type="number" value="1000" min="100" class="ad-input">
       </div>
       <div class="flex gap-3">
+        <button type="button" onclick="previewForm()" class="ad-btn ad-btn-ghost" style="flex:1">Preview</button>
         <button type="button" onclick="closeModal()" class="ad-btn ad-btn-ghost" style="flex:1">Cancel</button>
         <button type="submit" id="btn-create" class="ad-btn ad-btn-primary" style="flex:1">Submit</button>
       </div>
@@ -196,10 +219,38 @@
   </div>
 </div>
 
+<!-- ==================== AD PREVIEW MODAL ==================== -->
+<div id="preview-modal" class="ad-overlay">
+  <div class="ad-card" style="width:100%;max-width:420px;overflow:hidden">
+    <div class="preview-stage">
+      <video id="pv-video" class="hidden" playsinline controls></video>
+      <div id="pv-carousel" class="hidden">
+        <img id="pv-image" src="" alt="" />
+        <p id="pv-caption" class="preview-caption"></p>
+      </div>
+      <div id="pv-text" class="preview-body hidden">
+        <h3 id="pv-text-title"></h3>
+        <p id="pv-text-body"></p>
+      </div>
+    </div>
+    <div style="padding:1rem 1.25rem;display:flex;flex-direction:column;gap:.75rem">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem">
+        <strong id="pv-name" style="font-size:.9375rem;color:#0f172a"></strong>
+        <span id="pv-badge" class="ad-badge ad-badge-slate"></span>
+      </div>
+      <a id="pv-cta" class="ad-btn ad-btn-primary" target="_blank" rel="noopener" style="text-align:center;display:none">Learn more</a>
+      <button type="button" onclick="closePreview()" class="ad-btn ad-btn-ghost">Close preview</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const API = "hotspot_ms.api.portal";
 let email = localStorage.getItem("adv_email") || null;
 let fileB64 = null, fileName = "";
+let imageFiles = [];
+let dashboardAds = [];
+let previewTimer = null;
 let currentTab = "login";
 
 /* ---- init ---- */
@@ -337,7 +388,7 @@ async function loadDashboard() {
     const tb = document.getElementById("tbl-body");
     tb.innerHTML = "";
     if (!r.ads || r.ads.length === 0) {
-      tb.innerHTML = '<tr><td colspan="4" style="padding:2rem;text-align:center;color:#94a3b8;font-size:.875rem">No campaigns yet. Click "+ New Campaign" to start.</td></tr>';
+      tb.innerHTML = '<tr><td colspan="5" style="padding:2rem;text-align:center;color:#94a3b8;font-size:.875rem">No campaigns yet. Click "+ New Campaign" to start.</td></tr>';
     } else {
       r.ads.forEach(ad => {
         const lim = ad.views_limit || 1000, cnt = ad.views_count || 0;
@@ -347,13 +398,16 @@ async function loadDashboard() {
         else if (ad.status.includes("Pending")) badge = "ad-badge-amber";
         const tr = document.createElement("tr");
         tr.style.borderBottom = "1px solid #f1f5f9";
+        const index = r.ads.indexOf(ad);
         tr.innerHTML = `
           <td style="padding:.75rem 1.5rem;font-weight:600;font-size:.875rem;color:#1e293b">${ad.title}</td>
           <td class="sm-hide" style="padding:.75rem 1.5rem;font-size:.8125rem;color:#64748b">${ad.ad_type}</td>
           <td style="padding:.75rem 1.5rem"><span class="ad-badge ${badge}">${ad.status}</span></td>
-          <td style="padding:.75rem 1.5rem"><div style="display:flex;flex-direction:column;gap:3px"><span style="font-size:.75rem;font-weight:600;color:#475569">${cnt.toLocaleString()} / ${lim.toLocaleString()}</span><div class="ad-progress"><div class="ad-progress-fill" style="width:${pct}%"></div></div></div></td>`;
+          <td style="padding:.75rem 1.5rem"><div style="display:flex;flex-direction:column;gap:3px"><span style="font-size:.75rem;font-weight:600;color:#475569">${cnt.toLocaleString()} / ${lim.toLocaleString()}</span><div class="ad-progress"><div class="ad-progress-fill" style="width:${pct}%"></div></div></div></td>
+          <td style="padding:.75rem 1.5rem"><button type="button" class="ad-btn ad-btn-ghost" style="height:2rem;font-size:.75rem" onclick="previewCampaign(${index})">Preview</button></td>`;
         tb.appendChild(tr);
       });
+      dashboardAds = r.ads;
     }
   } catch (err) { toast("Failed to load dashboard", "❌"); }
 }
@@ -362,49 +416,196 @@ async function loadDashboard() {
 function openModal() {
   document.getElementById("modal").classList.add("is-open");
   document.getElementById("campaign-form").reset();
-  fileB64 = null; fileName = "";
+  fileB64 = null; fileName = ""; imageFiles = [];
   document.getElementById("c-file-name").textContent = "";
+  document.getElementById("c-thumbs").innerHTML = "";
   onFormatChange();
 }
 function closeModal() { document.getElementById("modal").classList.remove("is-open"); }
 
 function onFormatChange() {
   const fmt = document.getElementById("c-format").value;
+  const input = document.getElementById("c-file");
   document.getElementById("c-file-group").style.display = fmt === "Text" ? "none" : "block";
-  document.getElementById("c-file-hint").textContent = fmt === "Video" ? ".mp4 video up to 50 MB" : "JPG / PNG up to 10 MB";
+  document.getElementById("c-text-hint").textContent = fmt === "Text"
+    ? "Required: the message guests read on the ad wall."
+    : "Optional caption shown with your media.";
+  if (fmt === "Video") {
+    input.accept = "video/*";
+    input.multiple = false;
+    document.getElementById("c-file-hint").textContent = ".mp4 / .webm video up to 50 MB";
+  } else {
+    input.accept = "image/*";
+    input.multiple = true;
+    document.getElementById("c-file-hint").textContent = "JPG / PNG, up to 8 slides; each slide shows for 5 seconds";
+  }
 }
 
-function onFileSelect() {
-  const f = document.getElementById("c-file").files[0];
-  if (!f) return;
-  const reader = new FileReader();
-  reader.onload = e => { fileB64 = e.target.result; fileName = f.name; document.getElementById("c-file-name").textContent = "✓ " + f.name; };
-  reader.readAsDataURL(f);
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => resolve({ b64: e.target.result, name: file.name });
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function onFileSelect() {
+  const fmt = document.getElementById("c-format").value;
+  const files = Array.from(document.getElementById("c-file").files || []);
+  const thumbs = document.getElementById("c-thumbs");
+  thumbs.innerHTML = "";
+  fileB64 = null; fileName = ""; imageFiles = [];
+  if (!files.length) return;
+
+  if (fmt === "Video") {
+    const one = await readAsDataUrl(files[0]);
+    fileB64 = one.b64; fileName = one.name;
+    document.getElementById("c-file-name").textContent = "✓ " + one.name;
+    return;
+  }
+
+  const chosen = files.slice(0, 8);
+  imageFiles = await Promise.all(chosen.map(readAsDataUrl));
+  imageFiles.forEach(item => {
+    const img = document.createElement("img");
+    img.className = "ad-thumb";
+    img.src = item.b64;
+    img.alt = item.name;
+    thumbs.appendChild(img);
+  });
+  document.getElementById("c-file-name").textContent = "✓ " + imageFiles.length + " image(s) selected";
+}
+
+function previewCampaign(index) {
+  const ad = dashboardAds[index];
+  if (ad) showAdPreview(ad);
+}
+
+function previewForm() {
+  const fmt = document.getElementById("c-format").value;
+  const text = document.getElementById("c-text").value.trim();
+  if (fmt === "Video" && !fileB64) { toast("Select a video to preview.", "⚠️"); return; }
+  if (fmt === "Image Carousel" && !imageFiles.length) { toast("Select at least one image to preview.", "⚠️"); return; }
+  if (fmt === "Text" && !text) { toast("Write the ad text to preview.", "⚠️"); return; }
+  showAdPreview({
+    title: document.getElementById("c-title").value.trim() || "Your ad title",
+    ad_type: fmt,
+    text: text,
+    video_file: fmt === "Video" ? fileB64 : "",
+    images: fmt === "Image Carousel" ? imageFiles.map(item => item.b64) : [],
+    cta_url: document.getElementById("c-cta").value.trim(),
+    cta_label: document.getElementById("c-cta-label").value.trim() || "Learn more",
+    status: "Preview"
+  });
+}
+
+function closePreview() {
+  clearInterval(previewTimer);
+  previewTimer = null;
+  document.getElementById("preview-modal").classList.remove("is-open");
+  const video = document.getElementById("pv-video");
+  video.pause();
+  video.removeAttribute("src");
+}
+
+function showAdPreview(ad) {
+  clearInterval(previewTimer);
+  previewTimer = null;
+
+  const video = document.getElementById("pv-video");
+  const carousel = document.getElementById("pv-carousel");
+  const image = document.getElementById("pv-image");
+  const caption = document.getElementById("pv-caption");
+  const textBox = document.getElementById("pv-text");
+  const cta = document.getElementById("pv-cta");
+
+  let images = (ad.images || []).slice();
+  if (!images.length && ad.image) images = [ad.image];
+  if (!images.length && ad.ad_type === "Image Carousel" && ad.video_file) images = [ad.video_file];
+
+  video.classList.add("hidden");
+  video.pause();
+  video.removeAttribute("src");
+  carousel.classList.add("hidden");
+  textBox.classList.add("hidden");
+
+  document.getElementById("pv-name").textContent = ad.title || "Ad preview";
+  document.getElementById("pv-badge").textContent = ad.status || "Preview";
+
+  if (ad.cta_url) {
+    cta.href = ad.cta_url;
+    cta.textContent = ad.cta_label || "Learn more";
+    cta.style.display = "block";
+  } else {
+    cta.style.display = "none";
+  }
+
+  if (ad.ad_type === "Video" && ad.video_file) {
+    video.src = ad.video_file;
+    video.classList.remove("hidden");
+  } else if (ad.ad_type === "Image Carousel" && images.length) {
+    let index = 0;
+    const paint = () => {
+      image.src = images[index];
+      caption.textContent = ad.text || "";
+    };
+    paint();
+    carousel.classList.remove("hidden");
+    if (images.length > 1) {
+      previewTimer = setInterval(() => {
+        index = (index + 1) % images.length;
+        paint();
+      }, 3000);
+    }
+  } else {
+    document.getElementById("pv-text-title").textContent = ad.title || "";
+    document.getElementById("pv-text-body").textContent = ad.text || "";
+    textBox.classList.remove("hidden");
+  }
+
+  document.getElementById("preview-modal").classList.add("is-open");
 }
 
 async function doCreateCampaign(e) {
   e.preventDefault();
   const fmt = document.getElementById("c-format").value;
-  if (fmt !== "Text" && !fileB64) { toast("Please select a file first.", "⚠️"); return false; }
+  const adText = document.getElementById("c-text").value.trim();
+  if (fmt === "Text" && !adText) { toast("Write the ad text first.", "⚠️"); return false; }
+  if (fmt === "Video" && !fileB64) { toast("Please select a video first.", "⚠️"); return false; }
+  if (fmt === "Image Carousel" && !imageFiles.length) { toast("Please select at least one image.", "⚠️"); return false; }
+
   const btn = document.getElementById("btn-create");
   btn.disabled = true; btn.textContent = "Uploading…";
   try {
     let fileUrl = "";
-    if (fmt !== "Text") {
+    let imageUrls = [];
+
+    if (fmt === "Video") {
       const up = await api(`${API}.upload_ad_media`, { file_name: fileName, file_data: fileB64 });
       if (!up.ok) { toast(up.message || "Upload failed", "❌"); btn.disabled = false; btn.textContent = "Submit"; return false; }
       fileUrl = up.file_url;
+    } else if (fmt === "Image Carousel") {
+      for (let i = 0; i < imageFiles.length; i++) {
+        const up = await api(`${API}.upload_ad_media`, { file_name: imageFiles[i].name, file_data: imageFiles[i].b64 });
+        if (!up.ok) { toast(up.message || "Image upload failed", "❌"); btn.disabled = false; btn.textContent = "Submit"; return false; }
+        imageUrls.push(up.file_url);
+      }
     }
+
     btn.textContent = "Creating…";
     const res = await api(`${API}.create_advertiser_ad`, {
       advertiser_email: email,
       title: document.getElementById("c-title").value.trim(),
       ad_type: fmt,
+      ad_text: adText || null,
       cta_url: document.getElementById("c-cta").value.trim() || null,
+      cta_label: document.getElementById("c-cta-label").value.trim() || null,
       video_file: fileUrl || null,
+      image_urls: imageUrls.length ? JSON.stringify(imageUrls) : null,
       views_limit: parseInt(document.getElementById("c-quota").value)
     });
-    if (!res.ok) { toast(res.message || "Failed", "❌"); } else { toast("Campaign submitted!", "🚀"); closeModal(); loadDashboard(); }
+    if (!res.ok) { toast(res.message || "Failed", "❌"); } else { toast("Campaign submitted! Preview it from the dashboard until it is approved.", "🚀"); closeModal(); loadDashboard(); }
   } catch (err) { toast("An error occurred", "❌"); }
   btn.disabled = false; btn.textContent = "Submit";
   return false;

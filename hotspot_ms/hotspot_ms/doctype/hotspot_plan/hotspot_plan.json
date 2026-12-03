@@ -137,10 +137,11 @@
    "label": "Session Timeout (Minutes)"
   },
   {
-   "default": "4",
+   "default": "1",
    "fieldname": "max_slices_per_day",
    "fieldtype": "Int",
-   "label": "Max Slices Per Day"
+   "label": "Max Slices Per Day",
+   "description": "Free sessions this device may start per day. Keep at 1 so a guest cannot come back for a second free session."
   },
   {
    "fieldname": "section_break_2",

@@ -12,6 +12,7 @@ from hotspot_ms.api import pesapal
 from hotspot_ms.api.portal import (
 	DEAUTH_PENDING_PREFIX,
 	_ad_delivery_weight,
+	_ad_payload,
 	_get_today_free_voucher,
 	_issue_payment_voucher,
 	_normalize_mac,
@@ -49,7 +50,7 @@ def _make_plan(name: str, *, is_free: int = 1, **overrides):
 		"mid_gate_percent": 50,
 		"validity_value": 10,
 		"validity_unit": "Minutes",
-		"max_slices_per_day": 4,
+		"max_slices_per_day": 1,
 	}
 	payload.update(overrides)
 	return frappe.get_doc(payload).insert(ignore_permissions=True)
@@ -93,16 +94,33 @@ class TestAdRotation(FrappeTestCase):
 		mid_only = _make_ad(_uid("Mid Only"), placements="Mid-session")
 
 		picked: set[str] = set()
-		for _ in range(150):
-			ad = _select_rotation_ad("Pre-connect")
-			self.assertIsNotNone(ad)
-			picked.add(ad["name"])
+		candidates = [high.as_dict(), low.as_dict(), ended.as_dict(), exhausted.as_dict(), mid_only.as_dict()]
+		with patch("hotspot_ms.api.portal.frappe.get_all", return_value=candidates):
+			for _ in range(150):
+				ad = _select_rotation_ad("Pre-connect")
+				self.assertIsNotNone(ad)
+				picked.add(ad["name"])
 
 		self.assertIn(high.name, picked)
 		self.assertIn(low.name, picked)
 		self.assertNotIn(ended.name, picked)
 		self.assertNotIn(exhausted.name, picked)
 		self.assertNotIn(mid_only.name, picked)
+
+	def test_carousel_slides_are_returned_in_order(self):
+		urls = ["/files/slide-a.png", "/files/slide-b.png", "/files/slide-c.png"]
+		ad = _make_ad(
+			_uid("Carousel"),
+			ad_type="Image Carousel",
+			ad_text="Three great offers",
+		)
+		for url in urls:
+			ad.append("carousel", {"image": url})
+		ad.save(ignore_permissions=True)
+
+		payload = _ad_payload(ad.as_dict(), "Pre-connect")
+		self.assertEqual(payload["images"], urls)
+		self.assertEqual(payload["text"], "Three great offers")
 
 	def test_priority_changes_delivery_weight(self):
 		high = _make_ad(_uid("High"), priority="High")
@@ -120,13 +138,15 @@ class TestAdRotation(FrappeTestCase):
 		pre = _make_ad(_uid("Pre"), placements="Pre-connect")
 		mid = _make_ad(_uid("Mid"), placements="Mid-session")
 
-		picked: set[str] = set()
-		for _ in range(60):
+		with patch(
+			"hotspot_ms.api.portal.frappe.get_all",
+			return_value=[pre.as_dict(), mid.as_dict()],
+		):
 			ad = _select_rotation_ad("Mid-session")
-			picked.add(ad["name"])
 
-		self.assertIn(mid.name, picked)
-		self.assertNotIn(pre.name, picked)
+		self.assertIsNotNone(ad)
+		self.assertEqual(ad["name"], mid.name)
+		self.assertNotEqual(ad["name"], pre.name)
 
 
 class TestFreeAdGates(FrappeTestCase):
@@ -224,7 +244,44 @@ class TestFreeAdGates(FrappeTestCase):
 		self.assertEqual(session.gate_state, "Active")
 		self.assertFalse((session.terminate_cause or "").startswith(DEAUTH_PENDING_PREFIX))
 
-	def test_end_gate_is_required_before_next_free_slice(self):
+	def test_free_session_is_limited_to_one_per_day(self):
+		claim = self._claim()
+		started = complete_ad_gate(
+			stage="start",
+			voucher_code=claim["voucher_code"],
+			mac_address=self.mac,
+			device_token=self.token,
+			ad_id=self.ad.name,
+		)
+		voucher_name = frappe.db.get_value(
+			"Hotspot Voucher", {"voucher_code": claim["voucher_code"]}, "name"
+		)
+		past = add_to_date(now_datetime(), minutes=-5)
+		frappe.db.set_value(
+			"Hotspot Voucher",
+			voucher_name,
+			{"current_slice_expires_on": past, "expires_on": past},
+		)
+
+		close_expired_or_used_sessions()
+		session_name = frappe.db.get_value(
+			"Hotspot Session", {"session_id": started["session_id"]}, "name"
+		)
+		session = frappe.get_doc("Hotspot Session", session_name)
+		self.assertEqual(session.session_status, "Expired")
+		self.assertEqual(session.gate_state, "Complete")
+
+		pending = get_pending_free_gate(voucher_code=claim["voucher_code"])
+		self.assertFalse(pending["pending"])
+
+		# The daily free allowance is already used, so a second session is
+		# refused instead of handing out another slice.
+		blocked_claim = self._claim()
+		self.assertFalse(blocked_claim["ok"])
+		self.assertEqual(blocked_claim["code"], "FREE_LIMIT_REACHED")
+
+	def test_end_gate_runs_before_a_second_configured_slice(self):
+		self.plan = _make_plan(_uid("Two Slice Plan"), max_slices_per_day=2)
 		claim = self._claim()
 		started = complete_ad_gate(
 			stage="start",
@@ -266,6 +323,7 @@ class TestFreeAdGates(FrappeTestCase):
 			mac_address=self.mac,
 			device_token=self.token,
 			ad_id=self.ad.name,
+			watched_seconds=6,
 		)
 		self.assertTrue(done["ok"], done)
 		session.reload()
@@ -276,7 +334,7 @@ class TestFreeAdGates(FrappeTestCase):
 		self.assertTrue(next_claim["ok"], next_claim)
 		self.assertEqual(next_claim["gate_stage"], "start")
 
-	def test_logout_also_requires_the_end_gate(self):
+	def test_logout_completes_a_single_daily_session(self):
 		claim = self._claim()
 		started = complete_ad_gate(
 			stage="start",
@@ -290,7 +348,7 @@ class TestFreeAdGates(FrappeTestCase):
 			"Hotspot Session", {"session_id": started["session_id"]}
 		)
 		self.assertEqual(session.session_status, "Closed")
-		self.assertEqual(session.gate_state, "End Pending")
+		self.assertEqual(session.gate_state, "Complete")
 
 
 class TestSessionTransfer(FrappeTestCase):

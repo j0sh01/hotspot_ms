@@ -750,8 +750,11 @@ def _select_rotation_ad(
             "name",
             "title",
             "ad_type",
+            "ad_text",
             "video_file",
+            "image_file",
             "cta_url",
+            "cta_label",
             "priority",
             "ad_placements",
             "start_date",
@@ -785,13 +788,40 @@ def _select_rotation_ad(
     return _pick_weighted_ad(candidates)
 
 
+def _ad_image_urls(ad: dict[str, Any]) -> list[str]:
+    """Every image the guest should see: the ordered slides, else the banner."""
+    name = ad.get("name")
+    if name and name != "Fallback":
+        rows = frappe.get_all(
+            "Hotspot Ad Image",
+            filters={
+                "parent": name,
+                "parenttype": "Hotspot Ad",
+                "parentfield": "carousel",
+            },
+            fields=["image"],
+            order_by="idx asc",
+            ignore_permissions=True,
+        )
+        images = [row["image"] for row in rows if row.get("image")]
+        if images:
+            return images
+
+    banner = ad.get("image_file")
+    return [banner] if banner else []
+
+
 def _ad_payload(ad: dict[str, Any], placement: str) -> dict[str, Any]:
     return {
         "name": ad.get("name"),
         "title": ad.get("title") or frappe._("Sponsor"),
         "ad_type": ad.get("ad_type") or "Text",
+        "text": ad.get("ad_text") or "",
         "cta_url": ad.get("cta_url") or "",
+        "cta_label": ad.get("cta_label") or frappe._("Learn more"),
         "video_file": ad.get("video_file") or "",
+        "image": ad.get("image_file") or "",
+        "images": _ad_image_urls(ad),
         "min_watch_seconds": cint(ad.get("min_watch_seconds")),
         "placement": placement,
     }
@@ -802,8 +832,12 @@ def _fallback_ad(placement: str) -> dict[str, Any]:
         "name": "Fallback",
         "title": frappe._("Welcome to KiliGrid WiFi"),
         "ad_type": "Text",
+        "text": frappe._("Your free access is supported by local advertisers."),
         "cta_url": "",
+        "cta_label": frappe._("Learn more"),
         "video_file": "",
+        "image": "",
+        "images": [],
         "min_watch_seconds": 0,
         "placement": placement,
     }
@@ -1230,10 +1264,12 @@ def claim_free_voucher(
             plan_doc = None
         else:
             plan_name = voucher.plan
-            max_slices = cint(plan_doc.max_slices_per_day) or 4
+            max_slices = cint(plan_doc.max_slices_per_day) or 1
             if cint(voucher.ad_slices_used) >= max_slices:
                 return _error(
-                    "You have reached your daily limit of free access.",
+                    "You have already used your free access today. Come back tomorrow!"
+                    if max_slices <= 1
+                    else "You have reached your daily limit of free access.",
                     "FREE_LIMIT_REACHED",
                 )
 
@@ -2131,6 +2167,7 @@ def logout_session(session_id: str) -> dict[str, Any]:
             end_gate_required = bool(
                 cint(plan_doc.is_free)
                 and cint(plan_doc.ad_gate_end)
+                and cint(plan_doc.max_slices_per_day or 1) > 1
                 and not cint(session.end_ad_seen)
             )
         except Exception:
@@ -2653,7 +2690,7 @@ def get_random_active_ad(
             mac_address, ["max_slices_per_day"], device_token=device_token
         )
         if free_plan:
-            max_slices = cint(free_plan.get("max_slices_per_day")) or 4
+            max_slices = cint(free_plan.get("max_slices_per_day")) or 1
             if today_voucher and (
                 cint(today_voucher.ad_slices_used) >= max_slices
                 or today_voucher.status == "Expired"
@@ -2724,7 +2761,7 @@ def check_free_slice_status(mac_address: str) -> dict[str, Any]:
         }
 
     voucher_row = [voucher] if voucher else []
-    max_slices = cint(plan_doc.get("max_slices_per_day")) or 4
+    max_slices = cint(plan_doc.get("max_slices_per_day")) or 1
 
     if not voucher_row:
         return {
@@ -2857,11 +2894,20 @@ def complete_ad_gate(
     ip_address: str | None = None,
     device_token: str | None = None,
     nas_device: str | None = None,
+    watched_seconds: int = 0,
 ) -> dict[str, Any]:
-    """Record a completed start, mid or end ad and release the matching gate."""
+    """Record a completed start, mid or end ad and release the matching gate.
+
+    ``watched_seconds`` is what the portal measured when the media ended. The
+    portal only calls this after the ad has finished, so it is diagnostic rather
+    than something the server can use to unlock early.
+    """
     stage = (stage or "").strip().lower()
     if stage not in {GATE_STAGE_START, GATE_STAGE_MID, GATE_STAGE_END}:
         return _error("stage must be start, mid or end", "INVALID_GATE_STAGE")
+
+    if ad_id and ad_id != "Fallback" and not frappe.db.exists("Hotspot Ad", ad_id):
+        return _error("Unknown ad", "INVALID_AD")
 
     mac_address = _normalize_mac(mac_address)
     ip_address = _normalize_ip(ip_address)
@@ -2897,9 +2943,14 @@ def complete_ad_gate(
         if voucher_doc.status in {"Blocked", "Used"}:
             return _error(f"Voucher is {voucher_doc.status.lower()}", "VOUCHER_NOT_USABLE")
 
-        max_slices = cint(plan_doc.max_slices_per_day) or 4
+        max_slices = cint(plan_doc.max_slices_per_day) or 1
         if cint(voucher_doc.ad_slices_used) >= max_slices:
-            return _error("You have reached your daily limit of free access.", "FREE_LIMIT_REACHED")
+            return _error(
+                "You have already used your free access today. Come back tomorrow!"
+                if max_slices <= 1
+                else "You have reached your daily limit of free access.",
+                "FREE_LIMIT_REACHED",
+            )
 
         _log_ad_impression(
             ad_id,
@@ -3231,8 +3282,11 @@ def get_advertiser_dashboard(advertiser_email: str) -> dict[str, Any]:
             "name",
             "title",
             "ad_type",
+            "ad_text",
             "video_file",
+            "image_file",
             "cta_url",
+            "cta_label",
             "status",
             "views_limit",
             "views_count",
@@ -3240,6 +3294,9 @@ def get_advertiser_dashboard(advertiser_email: str) -> dict[str, Any]:
         ignore_permissions=True,
         order_by="creation desc",
     )
+
+    for ad in ads:
+        ad["images"] = _ad_image_urls(ad)
 
     total_views = sum(cint(ad.get("views_count") or 0) for ad in ads)
 
@@ -3283,11 +3340,18 @@ def create_advertiser_ad(
     title: str,
     ad_type: str,
     cta_url: str | None = None,
+    cta_label: str | None = None,
+    ad_text: str | None = None,
     video_file: str | None = None,
+    image_file: str | None = None,
+    image_urls: str | None = None,
     views_limit: int = 1000,
 ) -> dict[str, Any]:
     """
     Submit a new Ad asset for approval.
+
+    ``image_urls`` is a JSON list of already-uploaded image URLs; it is what
+    makes a real carousel. ``image_file`` remains the single-banner shortcut.
     """
     advertiser_email = (advertiser_email or "").strip().lower()
     title = (title or "").strip()
@@ -3295,6 +3359,22 @@ def create_advertiser_ad(
 
     if not (advertiser_email and title and ad_type):
         return _error("Email, Title, and Ad Type are required fields", "MISSING_FIELDS")
+
+    if ad_type not in {"Video", "Image Carousel", "Text"}:
+        return _error("Unknown ad type", "INVALID_AD_TYPE")
+
+    try:
+        slides = json.loads(image_urls) if image_urls else []
+    except (TypeError, ValueError):
+        return _error("Image list is invalid", "INVALID_IMAGES")
+    slides = [url for url in slides if isinstance(url, str) and url.strip()]
+
+    if ad_type == "Video" and not video_file:
+        return _error("Upload a video for a video ad", "MISSING_MEDIA")
+    if ad_type == "Image Carousel" and not slides and not image_file:
+        return _error("Upload at least one image for a carousel ad", "MISSING_MEDIA")
+    if ad_type == "Text" and not (ad_text or "").strip():
+        return _error("Write the ad text for a text ad", "MISSING_AD_TEXT")
 
     exists = frappe.db.exists("Hotspot Ad", {"title": title})
     if exists:
@@ -3307,8 +3387,13 @@ def create_advertiser_ad(
     ad.advertiser_email = advertiser_email
     ad.title = title
     ad.ad_type = ad_type
+    ad.ad_text = (ad_text or "").strip()
     ad.cta_url = cta_url
+    ad.cta_label = (cta_label or "").strip() or frappe._("Learn more")
     ad.video_file = video_file
+    ad.image_file = image_file or (slides[0] if slides else None)
+    for url in slides:
+        ad.append("carousel", {"image": url})
     ad.status = "Pending Approval"
     ad.views_limit = cint(views_limit) or 1000
     ad.views_count = 0

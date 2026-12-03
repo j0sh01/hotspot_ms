@@ -7,7 +7,7 @@
  "dynamic_filters_json": "[]",
  "filters_json": "[[\"Hotspot Session\",\"session_status\",\"=\",\"Open\"]]",
  "function": "Count",
- "is_public": 0,
+ "is_public": 1,
  "is_standard": 1,
  "label": "Active Sessions",
  "module": "Hotspot MS",

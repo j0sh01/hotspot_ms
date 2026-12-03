@@ -11,8 +11,12 @@
   "priority",
   "column_break_1",
   "ad_type",
+  "ad_text",
   "video_file",
+  "image_file",
+  "carousel",
   "cta_url",
+  "cta_label",
   "section_break_1",
   "ad_placements",
   "start_date",
@@ -75,14 +79,43 @@
    "reqd": 1
   },
   {
+   "description": "The body copy shown under the title. Required for Text ads; used as a caption for video and image ads.",
+   "fieldname": "ad_text",
+   "fieldtype": "Small Text",
+   "label": "Ad Text"
+  },
+  {
+   "depends_on": "eval:doc.ad_type=='Video'",
+   "description": "MP4/WebM. The gate unlocks only when the video reaches its own end.",
    "fieldname": "video_file",
    "fieldtype": "Attach",
    "label": "Video File (Max 2 mins)"
   },
   {
+   "depends_on": "eval:doc.ad_type=='Image Carousel'",
+   "description": "Optional single banner. Use Slides below for a real carousel.",
+   "fieldname": "image_file",
+   "fieldtype": "Attach Image",
+   "label": "Banner Image"
+  },
+  {
+   "depends_on": "eval:doc.ad_type=='Image Carousel'",
+   "description": "Every slide is shown in order; the gate unlocks after the last one.",
+   "fieldname": "carousel",
+   "fieldtype": "Table",
+   "label": "Slides",
+   "options": "Hotspot Ad Image"
+  },
+  {
    "fieldname": "cta_url",
    "fieldtype": "Data",
    "label": "CTA Link (e.g. WhatsApp/Website)"
+  },
+  {
+   "default": "Learn more",
+   "fieldname": "cta_label",
+   "fieldtype": "Data",
+   "label": "CTA Button Label"
   },
   {
    "fieldname": "section_break_1",
@@ -130,7 +163,7 @@
   },
   {
    "default": "10",
-   "description": "Seconds a guest must keep the ad playing before the free slice is granted. 0 disables verification.",
+   "description": "Read time for text ads. Video ads always run to their own end; carousel slides show for 5 seconds each. 0 uses the default read time.",
    "fieldname": "min_watch_seconds",
    "fieldtype": "Int",
    "label": "Minimum Watch Seconds"

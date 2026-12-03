@@ -1,0 +1,20 @@
+{
+ "creation": "2026-12-02 00:00:00.000000",
+ "currency": "TZS",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "filters_config": "[]",
+ "filters_json": "{}",
+ "function": "Count",
+ "is_public": 1,
+ "is_standard": 1,
+ "label": "Revenue This Week",
+ "method": "hotspot_ms.hotspot_ms.page.network_dashboard.network_dashboard.get_revenue_week",
+ "module": "Hotspot MS",
+ "name": "Revenue This Week",
+ "report_function": "Sum",
+ "show_full_number": 0,
+ "show_percentage_stats": 0,
+ "stats_time_interval": "Daily",
+ "type": "Custom"
+}

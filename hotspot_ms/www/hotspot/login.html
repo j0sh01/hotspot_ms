@@ -222,11 +222,16 @@
         <span id="ad-timer" class="badge">{{ _("Unlock in") }} 15s</span>
       </div>
       <div class="adwall-stage">
-        <video id="ad-video" class="hidden" playsinline muted controls></video>
-        <img id="ad-image" class="hidden" src="" alt="" />
+        <video id="ad-video" class="hidden" playsinline muted></video>
+        <p id="ad-video-caption" class="adwall-caption hidden"></p>
+        <div id="ad-carousel" class="adwall-carousel hidden">
+          <img id="ad-carousel-image" src="" alt="" />
+          <p id="ad-carousel-caption" class="adwall-caption"></p>
+          <div id="ad-carousel-dots" class="adwall-dots"></div>
+        </div>
         <div id="ad-text" class="adwall-text hidden">
           <h3 id="ad-text-title" class="plan-name"></h3>
-          <p class="small muted">{{ _("Your free access is supported by local advertisers.") }}</p>
+          <p id="ad-text-body" class="adwall-body"></p>
         </div>
       </div>
       <div class="modal-body stack-sm">
@@ -1052,13 +1057,62 @@
         var adTitle = document.getElementById("ad-title");
         var adTimer = document.getElementById("ad-timer");
         var adVideo = document.getElementById("ad-video");
-        var adImage = document.getElementById("ad-image");
+        var adVideoCaption = document.getElementById("ad-video-caption");
+        var adCarousel = document.getElementById("ad-carousel");
+        var adCarouselImage = document.getElementById("ad-carousel-image");
+        var adCarouselCaption = document.getElementById("ad-carousel-caption");
+        var adCarouselDots = document.getElementById("ad-carousel-dots");
         var adText = document.getElementById("ad-text");
         var adTextTitle = document.getElementById("ad-text-title");
+        var adTextBody = document.getElementById("ad-text-body");
         var adCta = document.getElementById("ad-cta");
         var adConnect = document.getElementById("ad-connect");
 
+        var startedAt = Date.now();
+        var completed = false;
+        var intervals = [];
+
+        function stopTimers() {
+          for (var i = 0; i < intervals.length; i++) window.clearInterval(intervals[i]);
+          intervals = [];
+        }
+
+        function unlock() {
+          if (completed) return;
+          completed = true;
+          stopTimers();
+          adTimer.textContent = __("Completed");
+          adTimer.classList.add("badge-ok");
+          adConnect.disabled = false;
+          adConnect.textContent = stage === "end" ? __("Continue") : __("Unlock internet");
+        }
+
+        function fail(message) {
+          stopTimers();
+          // A missing or broken video must not trap the guest behind the gate.
+          // Fall back to a short house message so access is still granted.
+          adVideo.classList.add("hidden");
+          adVideoCaption.classList.add("hidden");
+          adText.classList.remove("hidden");
+          adTextBody.textContent = ad.text || __("Your free access is supported by local advertisers.");
+          adTimer.textContent = __("Sponsor unavailable");
+          showFreeFeedback("err", message || __("Could not play this ad. Please try again."));
+
+          var fallbackSeconds = 8;
+          intervals.push(window.setInterval(function () {
+            fallbackSeconds -= 1;
+            if (fallbackSeconds <= 0) {
+              unlock();
+            } else {
+              adTimer.textContent = __("Continue in") + " " + fallbackSeconds + "s";
+            }
+          }, 1000));
+        }
+
         adTitle.textContent = ad.title || __("Sponsor");
+        adTextTitle.textContent = ad.title || "";
+        adTextBody.textContent = ad.text || __("Your free access is supported by local advertisers.");
+        adCta.textContent = ad.cta_label || __("Learn more");
 
         if (ad.cta_url) {
           adCta.href = ad.cta_url;
@@ -1068,56 +1122,111 @@
         }
 
         adVideo.classList.add("hidden");
-        adImage.classList.add("hidden");
-        adText.classList.add("hidden");
+        adVideo.pause();
+        adVideo.onended = null;
+        adVideo.onerror = null;
+        adVideo.ontimeupdate = null;
+        adVideo.onclick = null;
         adVideo.removeAttribute("src");
+        adVideoCaption.classList.add("hidden");
+        adVideoCaption.textContent = ad.text || "";
+        adCarousel.classList.add("hidden");
+        adCarouselDots.innerHTML = "";
+        adText.classList.add("hidden");
+        adTimer.classList.remove("badge-ok");
 
         adConnect.disabled = true;
         adConnect.textContent = __("Please watch the full ad");
-
-        var duration = 15;
-        if (ad.ad_type === "Video" && ad.video_file) {
-          adVideo.src = ad.video_file;
-          adVideo.classList.remove("hidden");
-          adVideo.muted = false;
-          var playPromise = adVideo.play();
-          if (playPromise !== undefined) {
-            playPromise.catch(function () { adVideo.muted = true; adVideo.play(); });
-          }
-          adVideo.onloadedmetadata = function () {
-            if (adVideo.duration && adVideo.duration > 0) duration = Math.min(Math.round(adVideo.duration), 120);
-          };
-        } else if (ad.ad_type === "Image Carousel" && ad.video_file) {
-          adImage.src = ad.video_file;
-          adImage.classList.remove("hidden");
-          duration = 10;
-        } else {
-          adTextTitle.textContent = ad.title || "";
-          adText.classList.remove("hidden");
-          duration = 8;
-        }
-
-        if (ad.min_watch_seconds && ad.ad_type === "Video") {
-          duration = Math.min(duration, Number(ad.min_watch_seconds));
-        }
-
         adModal.classList.remove("hidden");
 
-        function tick() {
-          if (duration > 0) {
-            adTimer.textContent = __("Unlock in") + " " + duration + "s";
-            duration -= 1;
-            setTimeout(tick, 1000);
-          } else {
-            adTimer.textContent = __("Completed");
-            adTimer.classList.add("badge-ok");
-            adConnect.disabled = false;
-            adConnect.textContent = stage === "end" ? __("Continue") : __("Unlock internet");
-          }
+        var images = (ad.images || []).slice();
+        if (!images.length && ad.image) images = [ad.image];
+        if (!images.length && ad.ad_type === "Image Carousel" && ad.video_file) {
+          images = [ad.video_file];
         }
-        tick();
+
+        if (ad.ad_type === "Video" && ad.video_file) {
+          adVideo.classList.remove("hidden");
+          if (ad.text) adVideoCaption.classList.remove("hidden");
+          adVideo.src = ad.video_file;
+          adVideo.controls = false;
+          adVideo.muted = false;
+          adTimer.textContent = __("Playing") + "…";
+
+          // The gate opens on the video's own `ended` event, never on a timer.
+          adVideo.onended = unlock;
+          adVideo.onerror = function () {
+            fail(__("This video could not be played."));
+          };
+          adVideo.onclick = function () {
+            adVideo.play().catch(function () {});
+          };
+          adVideo.ontimeupdate = function () {
+            if (!adVideo.duration || !isFinite(adVideo.duration)) return;
+            var left = Math.max(Math.ceil(adVideo.duration - adVideo.currentTime), 0);
+            if (left > 0) adTimer.textContent = __("Ends in") + " " + left + "s";
+          };
+
+          var playPromise = adVideo.play();
+          if (playPromise && playPromise.catch) {
+            playPromise.catch(function () {
+              adVideo.muted = true;
+              adVideo.play().catch(function () {
+                adTimer.textContent = __("Tap the video to play");
+              });
+            });
+          }
+        } else if (ad.ad_type === "Image Carousel" && images.length) {
+          adCarousel.classList.remove("hidden");
+          var secondsPerSlide = 5;
+          var slide = 0;
+
+          for (var d = 0; d < images.length; d++) {
+            var dot = document.createElement("span");
+            dot.className = "adwall-dot";
+            adCarouselDots.appendChild(dot);
+          }
+
+          function showSlide(index) {
+            adCarouselImage.src = images[index];
+            adCarouselCaption.textContent = ad.text || "";
+            adTimer.textContent = __("Slide") + " " + (index + 1) + " / " + images.length;
+            var dots = adCarouselDots.children;
+            for (var j = 0; j < dots.length; j++) {
+              dots[j].className = "adwall-dot" + (j === index ? " is-active" : "");
+            }
+          }
+
+          showSlide(0);
+          if (images.length === 1) {
+            intervals.push(window.setInterval(unlock, secondsPerSlide * 1000));
+          } else {
+            intervals.push(window.setInterval(function () {
+              slide += 1;
+              if (slide >= images.length) {
+                unlock();
+                return;
+              }
+              showSlide(slide);
+            }, secondsPerSlide * 1000));
+          }
+        } else {
+          // Text ad: there is no media to finish, so use the configured read time.
+          adText.classList.remove("hidden");
+          var seconds = Math.max(5, Number(ad.min_watch_seconds) || 8);
+          adTimer.textContent = __("Unlock in") + " " + seconds + "s";
+          intervals.push(window.setInterval(function () {
+            seconds -= 1;
+            if (seconds <= 0) {
+              unlock();
+            } else {
+              adTimer.textContent = __("Unlock in") + " " + seconds + "s";
+            }
+          }, 1000));
+        }
 
         adConnect.onclick = function () {
+          if (!completed) return;
           adConnect.disabled = true;
           adConnect.innerHTML = '<span class="spinner"></span>';
           callApi("hotspot_ms.api.portal.complete_ad_gate", {
@@ -1128,7 +1237,8 @@
             device_token: deviceToken,
             ad_id: ad.name,
             voucher_code: voucherCode || "",
-            session_id: sessionId || ""
+            session_id: sessionId || "",
+            watched_seconds: Math.max(1, Math.round((Date.now() - startedAt) / 1000))
           })
             .then(function (done) {
               if (!done.ok) {

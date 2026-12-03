@@ -5,9 +5,20 @@
   "description": "Tailwind build pipeline for hotspot portal web pages",
   "scripts": {
     "build:css": "tailwindcss -c tailwind.config.js -i ./hotspot_ms/public/tailwind/hotspot_portal.css -o ./hotspot_ms/public/css/hotspot_portal.css --minify",
-    "watch:css": "tailwindcss -c tailwind.config.js -i ./hotspot_ms/public/tailwind/hotspot_portal.css -o ./hotspot_ms/public/css/hotspot_portal.css --watch"
+    "watch:css": "tailwindcss -c tailwind.config.js -i ./hotspot_ms/public/tailwind/hotspot_portal.css -o ./hotspot_ms/public/css/hotspot_portal.css --watch",
+    "build:network": "vite build --config frontend/vite.config.js",
+    "watch:network": "vite build --config frontend/vite.config.js --watch"
+  },
+  "dependencies": {
+    "frappe-ui": "^1.2.0",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
   },
   "devDependencies": {
-    "tailwindcss": "^3.4.17"
+    "@vitejs/plugin-vue": "^6.0.7",
+    "autoprefixer": "^10.4.21",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.17",
+    "vite": "^7.3.2"
   }
 }

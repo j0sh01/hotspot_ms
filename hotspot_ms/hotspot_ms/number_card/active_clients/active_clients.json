@@ -7,7 +7,7 @@
  "dynamic_filters_json": "[]",
  "filters_json": "[]",
  "function": "Count",
- "is_public": 0,
+ "is_public": 1,
  "is_standard": 1,
  "label": "Active Clients",
  "module": "Hotspot MS",
