@@ -209,9 +209,15 @@ def download_provisioning_script(name: str, token: str | None = None, secret: st
 			"re-provision from the Nas Device record to switch to enrollment tokens"
 		)
 
-	frappe.response["type"] = "text"
-	frappe.response["content_type"] = "text/plain"
-	return provision.render_router_setup_script(name).get("script", "")
+	script = provision.render_router_setup_script(name).get("script", "")
+	# Frappe has no "text" response type: setting one made build_response raise
+	# KeyError, so every valid download ended in an HTTP 500 (after the
+	# single-use token had already been burnt). "download" streams the body
+	# from filecontent with the content type set here.
+	frappe.local.response["filename"] = f"hotspot-setup-{frappe.scrub(name)}.sh"
+	frappe.local.response["filecontent"] = script
+	frappe.local.response["content_type"] = "text/plain"
+	frappe.local.response["type"] = "download"
 
 
 def _audit_download(name: str, ok: bool, deprecated: bool = False) -> None:
