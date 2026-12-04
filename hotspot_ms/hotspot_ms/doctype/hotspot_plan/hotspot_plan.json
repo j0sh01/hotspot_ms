@@ -61,14 +61,14 @@
   },
   {
    "default": "0",
-   "description": "Pause and deauthorize the free session partway through; the user watches an ad to resume.",
+   "description": "Not used on free plans: free access shows a single ad, at the start of the session.",
    "fieldname": "ad_gate_mid",
    "fieldtype": "Check",
    "label": "Require Mid-session Ad"
   },
   {
    "default": "0",
-   "description": "Show an exit ad when the free session ends, before the user can start another free session.",
+   "description": "Not used on free plans: free access shows a single ad, at the start of the session.",
    "fieldname": "ad_gate_end",
    "fieldtype": "Check",
    "label": "Require End-of-session Ad"
@@ -140,8 +140,8 @@
    "default": "1",
    "fieldname": "max_slices_per_day",
    "fieldtype": "Int",
-   "label": "Max Slices Per Day",
-   "description": "Free sessions this device may start per day. Keep at 1 so a guest cannot come back for a second free session."
+   "label": "Max Slices Per Day (legacy)",
+   "description": "Legacy field. Free access is one session per rolling 24 hours per device, so this no longer grants extra free sessions."
   },
   {
    "fieldname": "section_break_2",

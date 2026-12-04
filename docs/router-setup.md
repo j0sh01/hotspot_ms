@@ -115,6 +115,79 @@ every time. The network reload is always detached and logged to
 `/var/log/hotspot_network_reload.log`, so an SSH session over the WAN is never
 cut.
 
+## Remote access over WireGuard (optional)
+
+The management tunnel from a router to the portal server is a separate feature
+with its own settings record, its own script and its own download token. It is
+**off until you enable it**, and applying or removing it never re-runs the
+openNDS setup.
+
+1. Create the server side first (a small VPS is enough):
+
+   ```ini
+   # /etc/wireguard/wg0.conf on the server
+   [Interface]
+   Address = 10.66.0.1/24
+   ListenPort = 51820
+   PrivateKey = <server private key>
+
+   # one block per router, filled in after the router prints its public key
+   [Peer]
+   PublicKey = <router public key>
+   AllowedIPs = 10.66.0.2/32
+   ```
+
+   ```sh
+   systemctl enable --now wg-quick@wg0
+   # allow UDP 51820 through the VPS firewall
+   ```
+
+2. Open **WireGuard Settings** in the app and fill in *Enabled*, *Server
+   Endpoint* (`host:port`), *Server Public Key*, the *Tunnel Prefix* (default
+   `/24`) and *Persistent Keepalive* (default 25 s). *Allowed IPs* is optional
+   and defaults to the tunnel subnet derived from the prefix.
+
+3. Give the router its address: set **VPN IP Address** on the Nas Device, e.g.
+   `10.66.0.2`. That is its end of the tunnel and the address the app already
+   uses for the instant `ndsctl auth` SSH push.
+
+4. On the Nas Device, **WireGuard Tunnel** shows a copy-paste command. It
+   downloads the script to `/tmp/wireguard-setup-<nas>.sh`, prints its SHA-256
+   and stops so you can review it; the command is single-use and expires in 30
+      minutes. The tunnel script:
+
+   - installs `kmod-wireguard` and `wireguard-tools`,
+   - creates `/etc/wireguard/router.key` (0600, never leaves the router),
+   - configures `wg0` as a client with `persistent_keepalive` and one peer,
+   - adds a dedicated `wireguard` firewall zone (SSH in, no forwarding, no
+     masquerade, nothing bridged to guests),
+   - starts the interface and prints the peer stanza for the server:
+
+   ```
+   [Peer]
+   # <nas name>
+   PublicKey = <router public key>
+   AllowedIPs = 10.66.0.2/32
+   ```
+
+5. Paste that stanza into the server's `wg0.conf`, `wg syncconf wg0 <(wg-quick
+   strip wg0.conf)`, then `wg show` on the server lists the peer. From the
+   server (or anything routed into the tunnel), `ssh root@10.66.0.2` reaches the
+   router.
+
+Useful flags on the tunnel script: `--dry-run` prints the plan without changing
+anything, `--remove` deletes the interface, peers and firewall zone and stops
+the service (the private key is kept). Re-running without flags is safe and
+replaces the peer config in place.
+
+Notes:
+
+- The router dials out, so the site needs no port forwarding or public IP.
+- IPv4 only (`host:port` endpoint, IPv4 tunnel address).
+- The private key lives on the router only; the app never receives it.
+- The script is independent: the openNDS setup script does not install or
+  touch WireGuard, and this script does not touch openNDS or the guest LAN.
+
 ## Undoing it
 
 ```sh

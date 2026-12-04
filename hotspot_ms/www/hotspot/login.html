@@ -34,7 +34,6 @@
       "Voucher is already bound to another client": "{{ _('Voucher is already bound to another client') }}",
       "Voucher plan is currently unavailable": "{{ _('Voucher plan is currently unavailable') }}",
       "No free plan is currently available": "{{ _('No free plan is currently available') }}",
-      "You have already used your free access today. Come back tomorrow!": "{{ _('You have already used your free access today. Come back tomorrow!') }}",
       "Free access granted!": "{{ _('Free access granted!') }}",
       "Free access active! You can now browse the internet.": "{{ _('Free access active! You can now browse the internet.') }}",
       "Cannot detect your device. Please connect via the hotspot WiFi.": "{{ _('Cannot detect your device. Please connect via the hotspot WiFi.') }}",
@@ -219,7 +218,7 @@
     <div class="adwall-card">
       <div class="modal-head">
         <h2 id="ad-title" class="plan-name">{{ _("Sponsor") }}</h2>
-        <span id="ad-timer" class="badge">{{ _("Unlock in") }} 15s</span>
+        <span id="ad-timer" class="badge">{{ _("Unlock in") }} 30s</span>
       </div>
       <div class="adwall-stage">
         <video id="ad-video" class="hidden" playsinline muted></video>
@@ -1071,10 +1070,49 @@
         var startedAt = Date.now();
         var completed = false;
         var intervals = [];
+        // A sponsor ad must stay on screen this long before the guest may
+        // continue, however short the clip itself is.
+        var MIN_AD_SECONDS = 30;
+        var minWatchSeconds = Math.max(MIN_AD_SECONDS, Number(ad.min_watch_seconds) || 0);
+        var gateOpensAt = startedAt + minWatchSeconds * 1000;
+        var gateTicker = null;
 
         function stopTimers() {
           for (var i = 0; i < intervals.length; i++) window.clearInterval(intervals[i]);
           intervals = [];
+        }
+
+        function gateSecondsLeft() {
+          return Math.max(Math.ceil((gateOpensAt - Date.now()) / 1000), 0);
+        }
+
+        function startGateCountdown() {
+          if (gateTicker || completed) return;
+          function tick() {
+            if (completed) return;
+            var left = gateSecondsLeft();
+            if (left <= 0) {
+              window.clearInterval(gateTicker);
+              gateTicker = null;
+              unlock();
+              return;
+            }
+            adTimer.textContent = __("Unlock in") + " " + left + "s";
+          }
+          tick();
+          gateTicker = window.setInterval(tick, 250);
+          intervals.push(gateTicker);
+        }
+
+        // The media finishing is not enough on its own: the gate waits out the
+        // remaining seconds of the minimum watch time first.
+        function finishAd() {
+          if (completed) return;
+          if (gateSecondsLeft() > 0) {
+            startGateCountdown();
+            return;
+          }
+          unlock();
         }
 
         function unlock() {
@@ -1098,15 +1136,7 @@
           adTimer.textContent = __("Sponsor unavailable");
           showFreeFeedback("err", message || __("Could not play this ad. Please try again."));
 
-          var fallbackSeconds = 8;
-          intervals.push(window.setInterval(function () {
-            fallbackSeconds -= 1;
-            if (fallbackSeconds <= 0) {
-              unlock();
-            } else {
-              adTimer.textContent = __("Continue in") + " " + fallbackSeconds + "s";
-            }
-          }, 1000));
+          finishAd();
         }
 
         adTitle.textContent = ad.title || __("Sponsor");
@@ -1153,8 +1183,9 @@
           adVideo.muted = false;
           adTimer.textContent = __("Playing") + "…";
 
-          // The gate opens on the video's own `ended` event, never on a timer.
-          adVideo.onended = unlock;
+          // The video must play to its end, then the minimum watch time is
+          // checked before the gate opens.
+          adVideo.onended = finishAd;
           adVideo.onerror = function () {
             fail(__("This video could not be played."));
           };
@@ -1199,30 +1230,22 @@
 
           showSlide(0);
           if (images.length === 1) {
-            intervals.push(window.setInterval(unlock, secondsPerSlide * 1000));
+            intervals.push(window.setInterval(finishAd, secondsPerSlide * 1000));
           } else {
             intervals.push(window.setInterval(function () {
               slide += 1;
               if (slide >= images.length) {
-                unlock();
+                finishAd();
                 return;
               }
               showSlide(slide);
             }, secondsPerSlide * 1000));
           }
         } else {
-          // Text ad: there is no media to finish, so use the configured read time.
+          // Text ad: there is no media to finish, so the shared countdown runs
+          // out the minimum watch time before the gate opens.
           adText.classList.remove("hidden");
-          var seconds = Math.max(5, Number(ad.min_watch_seconds) || 8);
-          adTimer.textContent = __("Unlock in") + " " + seconds + "s";
-          intervals.push(window.setInterval(function () {
-            seconds -= 1;
-            if (seconds <= 0) {
-              unlock();
-            } else {
-              adTimer.textContent = __("Unlock in") + " " + seconds + "s";
-            }
-          }, 1000));
+          finishAd();
         }
 
         adConnect.onclick = function () {

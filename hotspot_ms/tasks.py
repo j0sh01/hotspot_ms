@@ -25,11 +25,11 @@ def _get_plan_safe(plan_name: str | None):
 
 
 def process_ad_gates() -> dict[str, int]:
-	"""Pause free sessions at the mid-session ad gate and expire stale transfers.
+	"""Expire stale session transfers.
 
-	The session stays ``Open`` on purpose: the router is told to deauthorize the
-	client, and ``restore_active_access`` refuses to re-authorize it until
-	``complete_ad_gate`` records the ad.
+	Free access shows a single sponsor ad at the start of the session, so there
+	is no mid-session gate left to pause anyone at. The scheduled job is kept so
+	deployments keep their existing scheduler entry.
 	"""
 	now = now_datetime()
 
@@ -45,50 +45,10 @@ def process_ad_gates() -> dict[str, int]:
 		)
 		expired_transfers += 1
 
-	mid_gates = 0
-	rows = frappe.get_all(
-		"Hotspot Session",
-		filters={"session_status": "Open"},
-		fields=[
-			"name",
-			"session_id",
-			"voucher",
-			"gate_state",
-			"mid_ad_seen",
-			"mid_gate_due",
-			"mac_address",
-			"ip_address",
-		],
-		ignore_permissions=True,
-	)
-
-	for row in rows:
-		if not row.voucher or cint(row.mid_ad_seen):
-			continue
-		if not row.mid_gate_due or get_datetime(row.mid_gate_due) > now:
-			continue
-		if (row.gate_state or "") == "Mid Pending":
-			continue
-
-		voucher = frappe.get_doc("Hotspot Voucher", row.voucher)
-		plan_doc = _get_plan_safe(voucher.plan)
-		if not plan_doc or not cint(plan_doc.is_free) or not cint(plan_doc.ad_gate_mid):
-			continue
-
-		session = frappe.get_doc("Hotspot Session", row.name)
-		session.gate_state = "Mid Pending"
-		base = "Mid-session ad gate"
-		if session.mac_address or session.ip_address:
-			session.terminate_cause = f"{DEAUTH_PENDING_PREFIX}{base}"
-		else:
-			session.terminate_cause = base
-		session.save(ignore_permissions=True)
-		mid_gates += 1
-
-	if mid_gates or expired_transfers:
+	if expired_transfers:
 		frappe.db.commit()
 
-	return {"mid_gates": mid_gates, "expired_transfers": expired_transfers}
+	return {"mid_gates": 0, "expired_transfers": expired_transfers}
 
 
 def close_expired_or_used_sessions() -> dict[str, int]:
@@ -142,30 +102,12 @@ def close_expired_or_used_sessions() -> dict[str, int]:
 		else:
 			session.terminate_cause = base_cause
 
-		# A free plan with an end gate stays pending until the exit ad is
-		# watched, so the next free claim cannot skip it. When the plan only
-		# grants one slice per day there is no next slice to gate, so the
-		# session simply completes.
-		plan_doc = _get_plan_safe(voucher.plan)
-		end_gate_required = bool(
-			plan_doc
-			and cint(plan_doc.is_free)
-			and cint(plan_doc.ad_gate_end)
-			and cint(plan_doc.max_slices_per_day or 1) > 1
-			and not cint(session.end_ad_seen)
-		)
-		session.gate_state = "End Pending" if end_gate_required else "Complete"
-		if end_gate_required:
-			session.end_gate_due = session.end_gate_due or now
 		session.save(ignore_permissions=True)
 		closed += 1
 
-		# Determine if the voucher itself should be expired
+		# One free claim per 24 hours: when the slice runs out the voucher is
+		# spent, because no further slice is handed out until the window passes.
 		should_expire_voucher = is_expired
-		if is_slice_expired and voucher.plan:
-			max_slices = cint(frappe.db.get_value("Hotspot Plan", voucher.plan, "max_slices_per_day")) or 1
-			if cint(voucher.ad_slices_used) < max_slices:
-				should_expire_voucher = False
 
 		new_status = "Expired" if should_expire_voucher else ("Used" if is_used else voucher.status)
 		if voucher.status != new_status:

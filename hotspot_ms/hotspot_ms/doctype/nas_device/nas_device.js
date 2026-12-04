@@ -119,6 +119,77 @@ frappe.ui.form.on("Nas Device", {
             dialog.show();
         });
 
+        // The tunnel has its own script and its own token: it can be applied or
+        // removed without touching the openNDS router setup.
+        frm.add_custom_button(__("WireGuard Tunnel"), async () => {
+            let msg;
+            try {
+                const result = await frappe.call({
+                    method: "hotspot_ms.wireguard.get_setup_command",
+                    args: { name: frm.doc.name },
+                });
+                msg = result.message || {};
+            } catch (err) {
+                // The server already explains what is missing (settings off,
+                // no VPN IP Address, malformed endpoint).
+                return;
+            }
+            if (!msg.command) {
+                frappe.msgprint(__("Could not build the WireGuard command."));
+                return;
+            }
+
+            const dialog = new frappe.ui.Dialog({
+                title: __("WireGuard tunnel for {0}", [frappe.utils.escape_html(frm.doc.name)]),
+                fields: [
+                    {
+                        fieldtype: "HTML",
+                        options: `<p class="text-muted">${__(
+                            "Tunnel address {0} to {1}. Run this on the router as root; it downloads the script to {2}, prints its SHA-256 and stops so you can review it.",
+                            [
+                                frappe.utils.escape_html(msg.address || ""),
+                                frappe.utils.escape_html(msg.endpoint || ""),
+                                frappe.utils.escape_html(msg.script_path || "/tmp/wireguard-setup.sh"),
+                            ]
+                        )}</p>
+                        <p class="text-muted">${__("Expected SHA-256")}: <code>${frappe.utils.escape_html(
+                            msg.sha256 || ""
+                        )}</code></p>
+                        <p class="text-muted">${__(
+                            "This command is valid for {0} minutes and stops working after the first download.",
+                            [msg.expires_in_minutes || 30]
+                        )}</p>`,
+                    },
+                    {
+                        fieldname: "command",
+                        fieldtype: "Code",
+                        options: "Shell",
+                        read_only: 1,
+                        default: msg.command,
+                    },
+                    {
+                        fieldname: "dry_run_command",
+                        fieldtype: "Code",
+                        options: "Shell",
+                        label: __("Dry run (changes nothing)"),
+                        read_only: 1,
+                        default: msg.dry_run_command || "",
+                    },
+                ],
+                size: "large",
+                primary_action_label: __("Copy command"),
+                primary_action() {
+                    frappe.utils.copy_to_clipboard(msg.command);
+                    dialog.hide();
+                    frappe.show_alert({
+                        message: __("Command copied. Run it on the router."),
+                        indicator: "green",
+                    });
+                },
+            });
+            dialog.show();
+        });
+
         frm.add_custom_button(__("Dry Run Command"), async () => {
             // The script has a real --dry-run mode that checks the router and
             // prints the plan without changing anything, so hand the operator

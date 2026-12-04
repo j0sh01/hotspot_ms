@@ -23,13 +23,7 @@
   "output_octets",
   "total_mb",
   "section_break_3",
-  "gate_state",
   "start_ad_seen",
-  "mid_ad_seen",
-  "end_ad_seen",
-  "column_break_3",
-  "mid_gate_due",
-  "end_gate_due",
   "last_ad",
   "terminate_cause"
  ],
@@ -139,45 +133,10 @@
    "read_only": 1
   },
   {
-   "default": "None",
-   "fieldname": "gate_state",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "label": "Ad Gate State",
-   "options": "None\nStart Pending\nMid Pending\nEnd Pending\nActive\nComplete",
-   "read_only": 1
-  },
-  {
    "default": "0",
    "fieldname": "start_ad_seen",
    "fieldtype": "Check",
    "label": "Start Ad Seen",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "mid_ad_seen",
-   "fieldtype": "Check",
-   "label": "Mid Ad Seen",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "end_ad_seen",
-   "fieldtype": "Check",
-   "label": "End Ad Seen",
-   "read_only": 1
-  },
-  {
-   "fieldname": "mid_gate_due",
-   "fieldtype": "Datetime",
-   "label": "Mid Gate Due",
-   "read_only": 1
-  },
-  {
-   "fieldname": "end_gate_due",
-   "fieldtype": "Datetime",
-   "label": "End Gate Due",
    "read_only": 1
   },
   {

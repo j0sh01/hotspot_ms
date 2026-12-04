@@ -54,8 +54,10 @@ def execute(filters=None):
             v.batch,
             v.customer,
             v.plan,
-            COUNT(v.name)           AS total_vouchers,
-            SUM(IFNULL(p.price, 0)) AS total_revenue
+            COUNT(v.name)               AS total_vouchers,
+            SUM(IFNULL(p.price, 0))     AS total_revenue,
+            MAX(IFNULL(v.data_limit_mb, 0)) AS data_limit_mb,
+            SUM(IFNULL(v.data_used_mb, 0))  AS data_used_mb
         FROM `tabHotspot Voucher` v
         LEFT JOIN `tabHotspot Plan` p ON p.name = v.plan
         WHERE {where}
@@ -123,6 +125,18 @@ def execute(filters=None):
             "width": 180,
         },
         {
+            "fieldname": "data_limit_mb",
+            "label": _("Data Plan (MB)"),
+            "fieldtype": "Float",
+            "width": 140,
+        },
+        {
+            "fieldname": "data_used_mb",
+            "label": _("Data Used (MB)"),
+            "fieldtype": "Float",
+            "width": 140,
+        },
+        {
             "fieldname": "total_vouchers",
             "label": _("Vouchers Activated"),
             "fieldtype": "Int",
@@ -143,6 +157,8 @@ def execute(filters=None):
             "batch": r.batch or "",
             "customer": r.customer or "",
             "plan": r.plan,
+            "data_limit_mb": flt(r.data_limit_mb),
+            "data_used_mb": round(flt(r.data_used_mb), 2),
             "total_vouchers": r.total_vouchers,
             "total_revenue": r.total_revenue,
         }

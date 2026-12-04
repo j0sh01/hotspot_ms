@@ -68,7 +68,6 @@ def get_dashboard_data():
             "nas_device",
             "start_time",
             "total_mb",
-            "gate_state",
         ],
         order_by="start_time desc",
         ignore_permissions=True,
@@ -109,7 +108,6 @@ def get_dashboard_data():
             voucher = vouchers_by_name.get(session.voucher)
 
         client.session_id = session.session_id if session else None
-        client.gate_state = session.gate_state if session else None
         client.voucher_code = voucher.voucher_code if voucher else None
         client.voucher_status = voucher.status if voucher else "Null"
         client.plan = voucher.plan if voucher else None
@@ -213,7 +211,6 @@ def get_dashboard_data():
             "stop_time",
             "total_mb",
             "session_status",
-            "gate_state",
         ],
         order_by="start_time desc",
         limit=8,
@@ -241,10 +238,6 @@ def get_dashboard_data():
         and r.heartbeat_age_seconds is not None
         and r.heartbeat_age_seconds > 300
     ]
-    pending_gates = sum(
-        1 for s in open_sessions if (s.gate_state or "") in {"Mid Pending", "End Pending"}
-    )
-
     alerts = []
     if offline_routers:
         alerts.append(
@@ -279,15 +272,6 @@ def get_dashboard_data():
                 "detail": "These devices are online but have no active voucher attached.",
             }
         )
-    if pending_gates:
-        alerts.append(
-            {
-                "severity": "blue",
-                "title": f"{pending_gates} session(s) waiting on an ad gate",
-                "detail": "Guests paused at a mid-session or end-of-session sponsor ad.",
-            }
-        )
-
     currency = (
         frappe.db.get_value("Payment Transaction", {"status": "Successful"}, "currency")
         or frappe.db.get_default("currency")
@@ -319,7 +303,6 @@ def get_dashboard_data():
             "ghost_clients": len(ghost_clients),
             "offline_routers": len(offline_routers),
             "offline_aps": len(offline_aps),
-            "pending_gates": pending_gates,
         },
     }
 
@@ -547,13 +530,6 @@ def get_ghost_clients():
     )
     voucher_macs = {v.device_mac for v in vouchers if v.device_mac}
     return sum(1 for c in active_clients if c.mac_address not in voucher_macs)
-
-
-@frappe.whitelist()
-def get_pending_gates():
-    return frappe.db.count(
-        "Hotspot Session", {"session_status": "Open", "gate_state": ["in", ["Mid Pending", "End Pending"]]}
-    )
 
 
 @frappe.whitelist()

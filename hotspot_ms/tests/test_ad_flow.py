@@ -6,14 +6,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import add_to_date, now_datetime
+from frappe.utils import add_to_date, cint, now_datetime
 
 from hotspot_ms.api import pesapal
 from hotspot_ms.api.portal import (
 	DEAUTH_PENDING_PREFIX,
 	_ad_delivery_weight,
 	_ad_payload,
-	_get_today_free_voucher,
+	_get_recent_free_voucher,
 	_issue_payment_voucher,
 	_normalize_mac,
 	_select_rotation_ad,
@@ -25,7 +25,7 @@ from hotspot_ms.api.portal import (
 	logout_session,
 	redeem_session_transfer,
 )
-from hotspot_ms.tasks import close_expired_or_used_sessions, process_ad_gates
+from hotspot_ms.tasks import close_expired_or_used_sessions
 
 
 def _uid(prefix: str) -> str:
@@ -161,6 +161,16 @@ class TestFreeAdGates(FrappeTestCase):
 			mac_address=self.mac, device_token=self.token, plan=self.plan.name
 		)
 
+	def _watch_start_ad(self, claim, watched_seconds=30):
+		return complete_ad_gate(
+			stage="start",
+			voucher_code=claim["voucher_code"],
+			mac_address=self.mac,
+			device_token=self.token,
+			ad_id=self.ad.name,
+			watched_seconds=watched_seconds,
+		)
+
 	def test_start_gate_blocks_internet_until_ad_is_watched(self):
 		claim = self._claim()
 		self.assertTrue(claim["ok"])
@@ -181,56 +191,45 @@ class TestFreeAdGates(FrappeTestCase):
 		self.assertFalse(blocked["ok"])
 		self.assertEqual(blocked["code"], "START_GATE_REQUIRED")
 
-		done = complete_ad_gate(
-			stage="start",
-			voucher_code=voucher_code,
-			mac_address=self.mac,
-			device_token=self.token,
-			ad_id=self.ad.name,
-		)
+		done = self._watch_start_ad(claim)
 		self.assertTrue(done["ok"], done)
 		session = frappe.get_doc("Hotspot Session", {"session_id": done["session_id"]})
-		self.assertEqual(session.gate_state, "Active")
+		self.assertEqual(session.session_status, "Open")
 		self.assertEqual(session.start_ad_seen, 1)
-		self.assertIsNotNone(session.mid_gate_due)
-		self.assertIsNotNone(session.end_gate_due)
+		# The old mid/end ad-gate fields are gone from the doctype.
+		meta = frappe.get_meta("Hotspot Session")
+		self.assertIsNone(meta.get_field("mid_ad_seen"))
+		self.assertIsNone(meta.get_field("end_ad_seen"))
+		self.assertIsNone(meta.get_field("mid_gate_due"))
+		self.assertIsNone(meta.get_field("end_gate_due"))
+		self.assertIsNone(meta.get_field("gate_state"))
 
 		# Only one active session per device.
 		second = self._claim()
 		self.assertFalse(second["ok"])
 		self.assertEqual(second["code"], "ALREADY_CONNECTED")
 
-	def test_mid_gate_pauses_and_resumes(self):
-		claim = self._claim()
-		started = complete_ad_gate(
-			stage="start",
-			voucher_code=claim["voucher_code"],
-			mac_address=self.mac,
-			device_token=self.token,
-			ad_id=self.ad.name,
-		)
-		session_name = frappe.db.get_value(
-			"Hotspot Session", {"session_id": started["session_id"]}, "name"
-		)
-		frappe.db.set_value(
-			"Hotspot Session",
-			session_name,
-			"mid_gate_due",
-			add_to_date(now_datetime(), minutes=-1),
-		)
+	def test_free_plan_ignores_mid_and_end_gate_settings(self):
+		# Plan settings that ticked the old gates are normalised away on save.
+		self.plan.reload()
+		self.assertEqual(cint(self.plan.ad_gate_mid), 0)
+		self.assertEqual(cint(self.plan.ad_gate_end), 0)
 
-		process_ad_gates()
-		session = frappe.get_doc("Hotspot Session", session_name)
-		self.assertEqual(session.gate_state, "Mid Pending")
-		self.assertTrue((session.terminate_cause or "").startswith(DEAUTH_PENDING_PREFIX))
+		claim = self._claim()
+		started = self._watch_start_ad(claim)
+		self.assertTrue(started["ok"], started)
+		session = frappe.get_doc(
+			"Hotspot Session", {"session_id": started["session_id"]}
+		)
+		self.assertFalse((session.terminate_cause or "").startswith(DEAUTH_PENDING_PREFIX))
 
 		pending = get_pending_free_gate(
 			mac_address=self.mac, device_token=self.token
 		)
-		self.assertTrue(pending["pending"])
-		self.assertEqual(pending["gate_stage"], "mid")
+		self.assertFalse(pending["pending"])
 
-		done = complete_ad_gate(
+		# A stale mid-gate call is refused instead of pausing the session.
+		mid = complete_ad_gate(
 			stage="mid",
 			voucher_code=claim["voucher_code"],
 			session_id=started["session_id"],
@@ -238,21 +237,45 @@ class TestFreeAdGates(FrappeTestCase):
 			device_token=self.token,
 			ad_id=self.ad.name,
 		)
-		self.assertTrue(done["ok"], done)
-		session.reload()
-		self.assertEqual(session.mid_ad_seen, 1)
-		self.assertEqual(session.gate_state, "Active")
-		self.assertFalse((session.terminate_cause or "").startswith(DEAUTH_PENDING_PREFIX))
+		self.assertFalse(mid["ok"])
+		self.assertEqual(mid["code"], "GATE_NOT_APPLICABLE")
 
-	def test_free_session_is_limited_to_one_per_day(self):
+	def test_start_ad_must_last_thirty_seconds(self):
 		claim = self._claim()
-		started = complete_ad_gate(
-			stage="start",
-			voucher_code=claim["voucher_code"],
-			mac_address=self.mac,
-			device_token=self.token,
-			ad_id=self.ad.name,
+		voucher_name = frappe.db.get_value(
+			"Hotspot Voucher", {"voucher_code": claim["voucher_code"]}, "name"
 		)
+
+		short = self._watch_start_ad(claim, watched_seconds=5)
+		self.assertFalse(short["ok"])
+		self.assertEqual(short["code"], "AD_TOO_SHORT")
+		self.assertFalse(
+			frappe.db.exists("Hotspot Session", {"voucher": voucher_name})
+		)
+
+		done = self._watch_start_ad(claim, watched_seconds=30)
+		self.assertTrue(done["ok"], done)
+		self.assertIsNotNone(done["session_id"])
+
+	def test_free_access_renews_on_demand_after_logout(self):
+		claim = self._claim()
+		started = self._watch_start_ad(claim)
+		logout_session(started["session_id"])
+
+		# A spent free voucher no longer locks the device out: claiming again
+		# issues a fresh voucher with its own start ad.
+		renewed = self._claim()
+		self.assertTrue(renewed["ok"], renewed)
+		self.assertEqual(renewed["gate_stage"], "start")
+		self.assertNotEqual(renewed["voucher_code"], claim["voucher_code"])
+
+		again = self._watch_start_ad(renewed)
+		self.assertTrue(again["ok"], again)
+		self.assertNotEqual(again["session_id"], started["session_id"])
+
+	def test_free_access_renews_after_the_session_expires(self):
+		claim = self._claim()
+		started = self._watch_start_ad(claim)
 		voucher_name = frappe.db.get_value(
 			"Hotspot Voucher", {"voucher_code": claim["voucher_code"]}, "name"
 		)
@@ -269,86 +292,23 @@ class TestFreeAdGates(FrappeTestCase):
 		)
 		session = frappe.get_doc("Hotspot Session", session_name)
 		self.assertEqual(session.session_status, "Expired")
-		self.assertEqual(session.gate_state, "Complete")
 
 		pending = get_pending_free_gate(voucher_code=claim["voucher_code"])
 		self.assertFalse(pending["pending"])
 
-		# The daily free allowance is already used, so a second session is
-		# refused instead of handing out another slice.
-		blocked_claim = self._claim()
-		self.assertFalse(blocked_claim["ok"])
-		self.assertEqual(blocked_claim["code"], "FREE_LIMIT_REACHED")
+		renewed = self._claim()
+		self.assertTrue(renewed["ok"], renewed)
+		self.assertEqual(renewed["gate_stage"], "start")
+		self.assertNotEqual(renewed["voucher_code"], claim["voucher_code"])
 
-	def test_end_gate_runs_before_a_second_configured_slice(self):
-		self.plan = _make_plan(_uid("Two Slice Plan"), max_slices_per_day=2)
+	def test_logout_completes_the_free_session(self):
 		claim = self._claim()
-		started = complete_ad_gate(
-			stage="start",
-			voucher_code=claim["voucher_code"],
-			mac_address=self.mac,
-			device_token=self.token,
-			ad_id=self.ad.name,
-		)
-		voucher_name = frappe.db.get_value(
-			"Hotspot Voucher", {"voucher_code": claim["voucher_code"]}, "name"
-		)
-		past = add_to_date(now_datetime(), minutes=-5)
-		frappe.db.set_value(
-			"Hotspot Voucher",
-			voucher_name,
-			{"current_slice_expires_on": past, "expires_on": past},
-		)
-
-		close_expired_or_used_sessions()
-		session_name = frappe.db.get_value(
-			"Hotspot Session", {"session_id": started["session_id"]}, "name"
-		)
-		session = frappe.get_doc("Hotspot Session", session_name)
-		self.assertEqual(session.session_status, "Expired")
-		self.assertEqual(session.gate_state, "End Pending")
-
-		pending = get_pending_free_gate(voucher_code=claim["voucher_code"])
-		self.assertTrue(pending["pending"])
-		self.assertEqual(pending["gate_stage"], "end")
-
-		blocked_claim = self._claim()
-		self.assertFalse(blocked_claim["ok"])
-		self.assertEqual(blocked_claim["code"], "END_GATE_REQUIRED")
-
-		done = complete_ad_gate(
-			stage="end",
-			voucher_code=claim["voucher_code"],
-			session_id=started["session_id"],
-			mac_address=self.mac,
-			device_token=self.token,
-			ad_id=self.ad.name,
-			watched_seconds=6,
-		)
-		self.assertTrue(done["ok"], done)
-		session.reload()
-		self.assertEqual(session.end_ad_seen, 1)
-		self.assertEqual(session.gate_state, "Complete")
-
-		next_claim = self._claim()
-		self.assertTrue(next_claim["ok"], next_claim)
-		self.assertEqual(next_claim["gate_stage"], "start")
-
-	def test_logout_completes_a_single_daily_session(self):
-		claim = self._claim()
-		started = complete_ad_gate(
-			stage="start",
-			voucher_code=claim["voucher_code"],
-			mac_address=self.mac,
-			device_token=self.token,
-			ad_id=self.ad.name,
-		)
+		started = self._watch_start_ad(claim)
 		logout_session(started["session_id"])
 		session = frappe.get_doc(
 			"Hotspot Session", {"session_id": started["session_id"]}
 		)
 		self.assertEqual(session.session_status, "Closed")
-		self.assertEqual(session.gate_state, "Complete")
 
 
 class TestSessionTransfer(FrappeTestCase):
@@ -414,6 +374,7 @@ class TestSessionTransfer(FrappeTestCase):
 			mac_address=self.mac,
 			device_token=self.token,
 			ad_id=None,
+			watched_seconds=30,
 		)
 		self.assertTrue(started["ok"], started)
 
@@ -432,11 +393,11 @@ class TestDeviceIdentityLookup(FrappeTestCase):
 		)
 		self.assertTrue(claim["ok"], claim)
 
-		by_mac = _get_today_free_voucher(mac, fields=["name", "voucher_code"])
+		by_mac = _get_recent_free_voucher(mac, fields=["name", "voucher_code"])
 		self.assertIsNotNone(by_mac)
 		self.assertEqual(by_mac["voucher_code"], claim["voucher_code"])
 
-		by_token = _get_today_free_voucher(
+		by_token = _get_recent_free_voucher(
 			_mac(), device_token=token, fields=["name", "voucher_code"]
 		)
 		self.assertIsNotNone(by_token)

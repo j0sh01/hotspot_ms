@@ -1,0 +1,100 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "server_endpoint",
+  "server_public_key",
+  "column_break_main",
+  "tunnel_prefix",
+  "keepalive",
+  "allowed_ips",
+  "section_break_notes",
+  "notes"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "description": "Turn on the router-to-server management tunnel. Each router gets its own script from its Nas Device record.",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled"
+  },
+  {
+   "description": "host:port the routers dial, for example vps.example.com:51820",
+   "fieldname": "server_endpoint",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Server Endpoint",
+   "mandatory_depends_on": "enabled"
+  },
+  {
+   "description": "The WireGuard server's public key. Routers refuse to connect without it.",
+   "fieldname": "server_public_key",
+   "fieldtype": "Data",
+   "label": "Server Public Key",
+   "mandatory_depends_on": "enabled"
+  },
+  {
+   "fieldname": "column_break_main",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "24",
+   "description": "Prefix applied to each router's VPN IP Address, e.g. 10.66.0.2/24.",
+   "fieldname": "tunnel_prefix",
+   "fieldtype": "Int",
+   "label": "Tunnel Prefix"
+  },
+  {
+   "default": "25",
+   "description": "Seconds between keepalives. Keeps the tunnel open through NAT.",
+   "fieldname": "keepalive",
+   "fieldtype": "Int",
+   "label": "Persistent Keepalive (s)"
+  },
+  {
+   "description": "Optional. Defaults to the tunnel subnet derived from the prefix, e.g. 10.66.0.0/24.",
+   "fieldname": "allowed_ips",
+   "fieldtype": "Data",
+   "label": "Allowed IPs"
+  },
+  {
+   "fieldname": "section_break_notes",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-04 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Hotspot MS",
+ "name": "WireGuard Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

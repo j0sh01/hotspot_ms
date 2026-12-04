@@ -3,31 +3,12 @@
 
 frappe.ui.form.on("Voucher Batch", {
 	refresh(frm) {
-		frm.fields_df.batch_code.validator = function(value) {
-			if (!value) return;
-			if (value.length > 24) {
-				frappe.msgprint(__("Batch code must stay within 24 characters (PREFIX-XXXXXXXX stays inside the portal input limit)."));
-				return false;
-			}
-			// Enforce the PREFIX-XXXXXXXX shape when a prefix is used.
-			var parts = value.split("-");
-			if (parts.length === 2 && parts[0] && parts[1]) {
-				if (parts[0].length + parts[1].length + 1 > 24) {
-					frappe.msgprint(__("Batch code prefix-suffix must stay within 24 characters."));
-					return false;
-				}
-			}
-		};
-	}
-});
-
-frappe.ui.form.on("Voucher Batch", {
-	refresh(frm) {
 		if (!frm.is_new() && frm.doc.quantity > (frm.doc.generated_count || 0)) {
 			frm.add_custom_button(__("Generate Vouchers"), () => {
 				frappe.call({
 					method: "hotspot_ms.hotspot_ms.doctype.voucher_batch.voucher_batch.generate_vouchers_for_batch",
 					args: { batch: frm.doc.name },
+					freeze: true,
 					callback(r) {
 						if (!r.exc && r.message?.ok) {
 							frappe.show_alert({
@@ -40,5 +21,43 @@ frappe.ui.form.on("Voucher Batch", {
 				});
 			});
 		}
+
+		set_plan_summary(frm);
+	},
+
+	plan(frm) {
+		set_plan_summary(frm);
+	},
+
+	before_save(frm) {
+		const code = (frm.doc.batch_code || "").trim();
+		if (code.length > 15) {
+			frappe.throw(
+				__(
+					"Batch Code must be 15 characters or fewer. Voucher codes are PREFIX-XXXXXXXX and the portal accepts at most 24 characters."
+				)
+			);
+		}
 	},
 });
+
+function set_plan_summary(frm) {
+	frm.dashboard.clear_headline();
+	if (!frm.doc.plan) return;
+	frappe.db.get_value(
+		"Hotspot Plan",
+		frm.doc.plan,
+		["data_limit_mb", "validity_value", "validity_unit", "price"],
+		(r) => {
+			if (!r.message) return;
+			const plan = r.message;
+			const data = flt(plan.data_limit_mb) > 0 ? `${flt(plan.data_limit_mb)} MB` : __("Unlimited data");
+			const validity = plan.validity_value
+				? `${plan.validity_value} ${plan.validity_unit}`
+				: "";
+			frm.dashboard.set_headline(
+				__("Data plan: {0}{1}", [data, validity ? ` &middot; ${validity}` : ""])
+			);
+		}
+	);
+}

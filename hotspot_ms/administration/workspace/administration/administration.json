@@ -1,6 +1,6 @@
 {
  "charts": [],
- "content": "[{\"id\":\"s0\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Hotspot Settings\",\"col\":3}},{\"id\":\"s1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Snippe Settings\",\"col\":3}},{\"id\":\"s2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"PesaPal Settings\",\"col\":3}},{\"id\":\"sp\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"c4\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuration\",\"col\":6}},{\"id\":\"c5\",\"type\":\"card\",\"data\":{\"card_name\":\"Payments\",\"col\":6}}]",
+ "content": "[{\"id\":\"s0\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Hotspot Settings\",\"col\":3}},{\"id\":\"s3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"WireGuard Settings\",\"col\":3}},{\"id\":\"s1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Snippe Settings\",\"col\":3}},{\"id\":\"s2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"PesaPal Settings\",\"col\":3}},{\"id\":\"sp\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"c4\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuration\",\"col\":6}},{\"id\":\"c5\",\"type\":\"card\",\"data\":{\"card_name\":\"Payments\",\"col\":6}}]",
  "custom_blocks": [],
  "docstatus": 0,
  "doctype": "Workspace",
@@ -26,6 +26,17 @@
    "label": "Hotspot Settings",
    "link_count": 0,
    "link_to": "Hotspot Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "dependencies": "",
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "WireGuard Settings",
+   "link_count": 0,
+   "link_to": "WireGuard Settings",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -76,6 +87,13 @@
    "doc_view": "List",
    "label": "Hotspot Settings",
    "link_to": "Hotspot Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Blue",
+   "doc_view": "List",
+   "label": "WireGuard Settings",
+   "link_to": "WireGuard Settings",
    "type": "DocType"
   },
   {

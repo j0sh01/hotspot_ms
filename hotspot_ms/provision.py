@@ -23,26 +23,18 @@ DEFAULT_PLANS: tuple[dict[str, Any], ...] = (
 		"price": 0,
 		"is_free": 1,
 		"requires_ad_view": 1,
-		"ad_gate_mid": 1,
-		"ad_gate_end": 1,
-		"mid_gate_percent": 50,
 		"validity_value": 10,
 		"validity_unit": "Minutes",
-		"max_slices_per_day": 4,
-		"description": "Watch three short sponsor ads to unlock free access. One claim per device per day.",
+		"description": "Watch a 30-second sponsor ad to unlock 10 minutes of free access. Claim again any time.",
 	},
 	{
 		"plan_name": "Free - 1 Hour (Ad Supported)",
 		"price": 0,
 		"is_free": 1,
 		"requires_ad_view": 1,
-		"ad_gate_mid": 1,
-		"ad_gate_end": 1,
-		"mid_gate_percent": 50,
 		"validity_value": 15,
 		"validity_unit": "Minutes",
-		"max_slices_per_day": 4,
-		"description": "Watch three short ads to unlock 15 minutes of access, up to 4 times a day.",
+		"description": "Watch a 30-second sponsor ad to unlock 15 minutes of free access. Claim again any time.",
 	},
 	{
 		"plan_name": "TSh 500 - 6 Hours",
@@ -98,29 +90,37 @@ def _enrollment_token_hash(token: str) -> str:
 	return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_enrollment_token(nas_name: str) -> str:
+def create_enrollment_token(nas_name: str, kind: str = "router") -> str:
 	"""Mint a short-lived (30 min), single-use enrollment token for a NAS.
 
 	The token appears only in the copy-paste command; the server keeps its hash
-	in the shared cache, so every worker can verify the download.
+	in the shared cache, so every worker can verify the download. ``kind``
+	separates the router setup script from the WireGuard tunnel script, so one
+	token can never be replayed against the other endpoint.
 	"""
 	raw = secrets.token_urlsafe(32)
 	digest = _enrollment_token_hash(raw)
 	frappe.cache().set_value(
 		f"{_ENROLLMENT_CACHE_PREFIX}{digest}",
-		{"nas": nas_name, "issued_at": int(time.time())},
+		{"nas": nas_name, "kind": kind, "issued_at": int(time.time())},
 		expires_in_sec=_ENROLLMENT_TTL_SECONDS,
 	)
 	return raw
 
 
-def consume_enrollment_token(token: str | None, nas_name: str) -> bool:
+def consume_enrollment_token(
+	token: str | None, nas_name: str, kind: str = "router"
+) -> bool:
 	"""Verify and burn an enrollment token. True on the first valid use."""
 	if not token:
 		return False
 	cache_key = f"{_ENROLLMENT_CACHE_PREFIX}{_enrollment_token_hash(token)}"
 	entry = frappe.cache().get_value(cache_key)
-	if not entry or entry.get("nas") != nas_name:
+	if (
+		not entry
+		or entry.get("nas") != nas_name
+		or entry.get("kind", "router") != kind
+	):
 		return False
 	frappe.cache().delete_value(cache_key)
 	return True

@@ -11,16 +11,22 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
+VOUCHER_SUFFIX_LENGTH = 8
+PORTAL_CODE_MAX_LENGTH = 24
+MAX_PREFIX_LENGTH = PORTAL_CODE_MAX_LENGTH - VOUCHER_SUFFIX_LENGTH - 1
+
 
 class VoucherBatch(Document):
 	def validate(self):
 		code = (self.batch_code or "").strip()
-		if len(code) > 24:
+		# Voucher codes are <prefix>-XXXXXXXX, and the portal input accepts 24
+		# characters, so the prefix itself may not exceed 15.
+		if len(code) > MAX_PREFIX_LENGTH:
 			frappe.throw(
 				_(
-					"Batch Code must be 24 characters or fewer so voucher codes "
+					"Batch Code must be {0} characters or fewer so voucher codes "
 					"(PREFIX-XXXXXXXX) fit the 24-character portal input."
-				)
+				).format(MAX_PREFIX_LENGTH)
 			)
 
 	def generate_vouchers(self) -> int:
@@ -35,6 +41,14 @@ class VoucherBatch(Document):
 		expires_on = _batch_expiry_datetime(self.expires_on)
 		prefix = (self.batch_code or "HS").replace(" ", "").upper()
 		created = 0
+
+		if len(prefix) > MAX_PREFIX_LENGTH:
+			frappe.throw(
+				_(
+					"Batch Code '{0}' is too long: voucher codes would exceed the "
+					"24-character portal input. Shorten it to {1} characters."
+				).format(prefix, MAX_PREFIX_LENGTH)
+			)
 
 		for _ in range(remaining):
 			voucher_code = _build_unique_voucher_code(prefix)
@@ -70,7 +84,7 @@ def _batch_expiry_datetime(value):
 def _build_unique_voucher_code(prefix: str) -> str:
 	alphabet = string.ascii_uppercase + string.digits
 	for _ in range(20):
-		suffix = "".join(secrets.choice(alphabet) for _ in range(8))
+		suffix = "".join(secrets.choice(alphabet) for _ in range(VOUCHER_SUFFIX_LENGTH))
 		code = f"{prefix}-{suffix}"
 		if not frappe.db.exists("Hotspot Voucher", {"voucher_code": code}):
 			return code
