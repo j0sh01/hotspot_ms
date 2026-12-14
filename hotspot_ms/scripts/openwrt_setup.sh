@@ -490,11 +490,18 @@ uci set firewall.hotspot_zone.network="$BRIDGE_NAME"
 # The tethering guard keeps a logged-in guest from relaying internet to other
 # people. It owns a separate nftables table, so fw4 has to re-run it on every
 # reload and at boot - that is what this `script` include does.
+#
+# `fw4_compatible` is not optional: fw4 drops a script include that does not
+# carry it ("is not marked as compatible with fw4, ignoring section"), warns
+# once and never executes the file, so the guard silently disappeared on the
+# first reboot or firewall reload while `nft list` right after provisioning
+# still looked fine.
 if [ "$TETHER_GUARD_ENABLED" = "1" ]; then
 	uci -q delete firewall.hotspot_guard
 	uci set firewall.hotspot_guard=include
 	uci set firewall.hotspot_guard.enabled='1'
 	uci set firewall.hotspot_guard.type='script'
+	uci set firewall.hotspot_guard.fw4_compatible='1'
 	uci set firewall.hotspot_guard.path="$GUARD_PATH"
 else
 	uci -q delete firewall.hotspot_guard

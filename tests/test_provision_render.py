@@ -261,6 +261,9 @@ def test_tether_guard_is_embedded():
     assert "__TETHER_GUARD_BODY__" not in script
     assert 'TETHER_GUARD_ENABLED="1"' in script
     assert 'uci set firewall.hotspot_guard.type=' in script
+    # fw4 silently skips a script include without fw4_compatible, so the guard
+    # would only exist until the next reboot.
+    assert "uci set firewall.hotspot_guard.fw4_compatible='1'" in script
     assert 'uci set firewall.hotspot_guard.path="$GUARD_PATH"' in script
 
 
