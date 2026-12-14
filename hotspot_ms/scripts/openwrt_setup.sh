@@ -6,6 +6,7 @@
 #   LAN    : __LAN_IFACE__ at __LAN_IP__/__LAN_PREFIX__, DHCP __DHCP_START__+__DHCP_LIMIT__
 #   Wi-Fi  : SSID "__WIFI_SSID__"
 #   portal : openNDS FAS -> __PORTAL_URL__/hotspot/login
+#   guard  : drops traffic a guest is relaying for others (phone tethering)
 #
 # Three topologies, chosen by lan_mode on the Nas Device:
 #   Wi-Fi only    : the stock empty br-lan carries the AP, no guest NIC needed.
@@ -48,6 +49,9 @@ NAS_IDENTIFIER="__NAS_IDENTIFIER__"
 NAS_SECRET="__NAS_SECRET__"
 FAS_KEY="__FAS_KEY__"
 GATEWAY_PORT="__GATEWAY_PORT__"
+# Off only in one-armed bench mode, where guests share the uplink wire and a
+# TTL rule on that interface would drop the uplink's returning traffic.
+TETHER_GUARD_ENABLED="__TETHER_GUARD__"
 MAX_CLIENTS="__MAX_CLIENTS__"
 SESSION_TIMEOUT="__SESSION_TIMEOUT__"
 AGENT_INTERVAL="__AGENT_INTERVAL__"
@@ -58,6 +62,7 @@ HOTSPOT_SSH_KEY="__SSH_PUBKEY__"
 HOTSPOT_CONF="${HOTSPOT_CONF:-/etc/hotspot.conf}"
 INITD="${INITD:-/etc/init.d}"
 AGENT_PATH="${AGENT_PATH:-/usr/sbin/hotspot_agent.sh}"
+GUARD_PATH="${GUARD_PATH:-/usr/sbin/hotspot-tether-guard}"
 ROLLBACK_PATH="${ROLLBACK_PATH:-/usr/sbin/hotspot-rollback}"
 NETWORK_LOG="${HOTSPOT_NETWORK_LOG:-/var/log/hotspot_network_reload.log}"
 
@@ -221,7 +226,7 @@ if [ "$DRY_RUN" = "1" ]; then
 	say "would: back up config, bridge $LAN_IFACE into $BRIDGE_NAME at $LAN_IP/$LAN_PREFIX,"
 	say "       serve DHCP $DHCP_START+$DHCP_LIMIT (${DHCP_LEASE}) with DNS 1.1.1.1/8.8.8.8,"
 	say "       AP '$WIFI_SSID' on channel $WIFI_CHANNEL ($WIFI_COUNTRY, $WIFI_ENCRYPTION),"
-	say "       point openNDS at $PORTAL_URL/hotspot/login, install the agent, self-check."
+	say "       point openNDS at $PORTAL_URL/hotspot/login, install the agent and the tethering guard, self-check."
 	exit 0
 fi
 
@@ -251,6 +256,9 @@ if [ ! -f "\$BACKUP" ]; then
 	exit 1
 fi
 echo "restoring \$BACKUP"
+# The guard's table is not part of fw4's ruleset, so the config restore alone
+# would leave it dropping traffic until the reboot.
+nft delete table inet hotspot_guard >/dev/null 2>&1 || true
 sysupgrade -r "\$BACKUP" || exit 1
 echo "restored - reboot to come back to the previous configuration"
 ROLLBACK
@@ -478,6 +486,19 @@ uci set firewall.hotspot_zone.forward='ACCEPT'
 uci set firewall.hotspot_zone.masq='1'
 uci set firewall.hotspot_zone.masq6='0'
 uci set firewall.hotspot_zone.network="$BRIDGE_NAME"
+
+# The tethering guard keeps a logged-in guest from relaying internet to other
+# people. It owns a separate nftables table, so fw4 has to re-run it on every
+# reload and at boot - that is what this `script` include does.
+if [ "$TETHER_GUARD_ENABLED" = "1" ]; then
+	uci -q delete firewall.hotspot_guard
+	uci set firewall.hotspot_guard=include
+	uci set firewall.hotspot_guard.enabled='1'
+	uci set firewall.hotspot_guard.type='script'
+	uci set firewall.hotspot_guard.path="$GUARD_PATH"
+else
+	uci -q delete firewall.hotspot_guard
+fi
 uci commit firewall
 
 # openNDS needs an address, not a name, for fasremoteip and the walled garden.
@@ -566,6 +587,14 @@ start_service() {
 INIT_EOF
 chmod 0755 "$INITD/hotspot_agent"
 
+if [ "$TETHER_GUARD_ENABLED" = "1" ]; then
+	mkdir -p "$(dirname "$GUARD_PATH")"
+	cat > "$GUARD_PATH" <<'GUARD_BODY_EOF'
+__TETHER_GUARD_BODY__
+GUARD_BODY_EOF
+	chmod 0755 "$GUARD_PATH"
+fi
+
 if [ -n "$HOTSPOT_SSH_KEY" ]; then
 	mkdir -p /etc/dropbear
 	touch /etc/dropbear/authorized_keys
@@ -611,6 +640,15 @@ fi
 # It runs here, not in the detached block, so a failed restart is visible.
 if ! "$INITD/opennds" restart >>"$NETWORK_LOG" 2>&1; then
 	say "  WARNING: openNDS did not restart cleanly - see $NETWORK_LOG"
+fi
+if [ "$TETHER_GUARD_ENABLED" = "1" ]; then
+	if ! "$GUARD_PATH" >>"$NETWORK_LOG" 2>&1; then
+		say "  WARNING: the tethering guard did not apply - see $NETWORK_LOG"
+	fi
+else
+	# Leaving a stale table behind would keep dropping traffic on an interface
+	# that is no longer the guest LAN.
+	nft delete table inet hotspot_guard >/dev/null 2>&1 || true
 fi
 say "  applied, log: $NETWORK_LOG"
 
@@ -683,6 +721,15 @@ if retry 8 portal_is_up; then
 	portal_reachable=1
 fi
 
+# The guard's table, not the UCI include, is what actually drops relayed
+# traffic. A router without nftables must not report itself as protected.
+tether_guard=0
+if [ "$TETHER_GUARD_ENABLED" != "1" ]; then
+	tether_guard=1
+elif nft list chain inet hotspot_guard forward >/dev/null 2>&1; then
+	tether_guard=1
+fi
+
 ok_or_fail() {
 	if [ "$1" = "1" ]; then printf '%s' "${2:-yes}"; else printf 'FAILED'; fi
 }
@@ -722,6 +769,7 @@ say "  $BRIDGE_NAME up with IP       : $(ok_or_fail "$br_lan_up" "$br_lan_ip")"
 say "  Wi-Fi AP up                : $(ok_or_fail "$ap_up")"
 say "  openNDS answering          : $(ok_or_fail "$opennds_answering")"
 say "  agent running              : $(ok_or_fail "$agent_running")"
+say "  tethering guard active     : $(ok_or_fail "$tether_guard")"
 say "  portal reachable           : $(ok_or_fail "$portal_reachable")"
 
 AGENT_VERSION="1.1"
@@ -730,11 +778,12 @@ AGENT_VERSION="1.1"
 # into the URL; the result body is urlencoded so the JSON survives the form POST.
 overall=0
 if [ "$br_lan_up" = "1" ] && [ "$ap_up" = "1" ] && [ "$opennds_answering" = "1" ] &&
-	[ "$agent_running" = "1" ] && [ "$portal_reachable" = "1" ]; then
+	[ "$agent_running" = "1" ] && [ "$portal_reachable" = "1" ] &&
+	[ "$tether_guard" = "1" ]; then
 	overall=1
 fi
 
-result_json="{\"ok\": $(bool "$overall"), \"lan_mode\": \"$LAN_MODE\", \"lan_iface\": \"$LAN_IFACE\", \"lan_ip\": \"$LAN_IP\", \"br_lan_up\": $(bool "$br_lan_up"), \"wifi_ap_up\": $(bool "$ap_up"), \"opennds_answering\": $(bool "$opennds_answering"), \"agent_running\": $(bool "$agent_running"), \"portal_reachable\": $(bool "$portal_reachable")}"
+result_json="{\"ok\": $(bool "$overall"), \"lan_mode\": \"$LAN_MODE\", \"lan_iface\": \"$LAN_IFACE\", \"lan_ip\": \"$LAN_IP\", \"br_lan_up\": $(bool "$br_lan_up"), \"wifi_ap_up\": $(bool "$ap_up"), \"opennds_answering\": $(bool "$opennds_answering"), \"agent_running\": $(bool "$agent_running"), \"tether_guard\": $(bool "$tether_guard"), \"portal_reachable\": $(bool "$portal_reachable")}"
 encoded_result="$(printf '%s' "$result_json" |
 	sed -e 's|%|%25|g' -e 's|&|%26|g' -e 's|=|%3D|g' -e 's|+|%2B|g' -e 's|#|%23|g' -e 's| |%20|g')"
 
@@ -768,6 +817,11 @@ fi
 if [ "$opennds_answering" != "1" ]; then
 	say "  openNDS is not answering:"
 	diagnose_opennds
+fi
+if [ "$tether_guard" != "1" ]; then
+	say "  tethering guard is not active:"
+	say_lines "$(nft list table inet hotspot_guard 2>&1 | head -n 3)"
+	say "    re-apply with: $GUARD_PATH"
 fi
 if [ "$portal_reachable" != "1" ]; then
 	say "  portal   : wget -O /dev/null $PORTAL_URL/hotspot/login"

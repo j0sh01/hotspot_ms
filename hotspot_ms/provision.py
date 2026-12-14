@@ -385,6 +385,12 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 	lan_mode = (doc.get("lan_mode") or "Wi-Fi only").strip()
 	lan_phy = (doc.get("lan_interface") or "").strip() or BRIDGE_NAME
 
+	# The tethering guard is meaningless in one-armed bench mode: guests share
+	# the uplink wire there, so a TTL rule on that interface would also drop
+	# the uplink's own returning traffic.
+	tether_guard_enabled = "0" if lan_mode == "One-armed (bench)" else "1"
+	guard_body = _read_script("tether_guard.sh")
+
 	# Blank WAN means "the interface holding the default route"; the script does
 	# the detection because only the router knows its own routing table.
 	wan_iface = (doc.get("wan_interface") or "").strip()
@@ -465,6 +471,8 @@ def render_router_setup_script(name: str) -> dict[str, Any]:
 		"__SESSION_TIMEOUT__": str(max(_longest_plan_minutes(), 60)),
 		"__AGENT_INTERVAL__": "20",
 		"__AGENT_BODY__": agent,
+		"__TETHER_GUARD__": tether_guard_enabled,
+		"__TETHER_GUARD_BODY__": guard_body,
 		"__SSH_PUBKEY__": ssh_pubkey,
 	}
 

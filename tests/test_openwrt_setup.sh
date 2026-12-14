@@ -157,6 +157,12 @@ cat > "$STUB/pgrep" <<'STUB'
 exit 0
 STUB
 
+cat > "$STUB/nft" <<'STUB'
+#!/bin/sh
+printf '%s\n' "nft $*" >> "$NFT_LOG"
+exit 0
+STUB
+
 chmod +x "$STUB"/*
 
 for svc in network hotspot_agent; do
@@ -172,6 +178,8 @@ export HOTSPOT_CONF="$WORK/etc/hotspot.conf"
 export INITD="$WORK/initd"
 export AGENT_PATH="$WORK/sbin/hotspot_agent.sh"
 export ROLLBACK_PATH="$WORK/sbin/hotspot-rollback"
+export GUARD_PATH="$WORK/sbin/hotspot-tether-guard"
+export NFT_LOG="$WORK/nft.calls"
 export HOTSPOT_NETWORK_LOG="$WORK/network_reload.log"
 export HOTSPOT_NETIFD_SETTLE=0
 export HOTSPOT_SELFCHECK_DELAY=0
@@ -228,6 +236,23 @@ else
     fail "wi-fi only does not need a guest NIC" "$out"
 fi
 
+# Anti-tethering: the guard is on for a normal guest LAN and off in one-armed
+# bench mode, where guests share the uplink wire.
+script="$WORK/wifi-guard.sh"
+render "$script" "Wi-Fi only" >/dev/null 2>&1
+if grep -q 'TETHER_GUARD_ENABLED="1"' "$script"; then
+    pass "tethering guard is enabled for a guest LAN"
+else
+    fail "tethering guard is enabled for a guest LAN" "guard is disabled"
+fi
+script="$WORK/one-armed-guard.sh"
+render "$script" "One-armed (bench)" lan_interface=eth0 >/dev/null 2>&1
+if grep -q 'TETHER_GUARD_ENABLED="0"' "$script"; then
+    pass "tethering guard is off in one-armed mode"
+else
+    fail "tethering guard is off in one-armed mode" "guard is enabled"
+fi
+
 # A Dedicated NIC that does not exist must be refused, never silently replaced
 # by the WAN interface.
 script="$WORK/missing-nic.sh"
@@ -279,6 +304,12 @@ if printf '%s' "$out" | grep -q "br-lan up with IP       : 10.10.0.1"; then
     pass "br-lan check reads the live address"
 else
     fail "br-lan check reads the live address" "$out"
+fi
+
+if printf '%s' "$out" | grep -q "tethering guard active     : yes"; then
+    pass "tethering guard self-check passes"
+else
+    fail "tethering guard self-check passes" "$out"
 fi
 
 assert_uci() { # assert_uci <label> <pattern>
@@ -359,6 +390,22 @@ else
     pass "no invented openNDS options"
 fi
 assert_uci "gateway interface is the bridge" "uci set opennds.@opennds[0].gatewayinterface=br-lan"
+
+# Anti-tethering: a logged-in guest must not be able to relay internet to
+# others from its own hotspot. It is a firewall include so fw4 re-applies it.
+assert_uci "tethering guard is a firewall include" "uci set firewall.hotspot_guard=include"
+assert_uci "tethering guard include is a script" "uci set firewall.hotspot_guard.type=script"
+assert_uci "tethering guard include has a path" "uci set firewall.hotspot_guard.path=$GUARD_PATH"
+if [ -f "$GUARD_PATH" ] && grep -q "hotspot_guard" "$GUARD_PATH"; then
+    pass "tethering guard script is installed"
+else
+    fail "tethering guard script is installed" "missing $GUARD_PATH"
+fi
+if grep -q "nft add rule inet hotspot_guard forward" "$NFT_LOG" 2>/dev/null; then
+    pass "tethering guard installs ttl rules"
+else
+    fail "tethering guard installs ttl rules" "not in $(cat "$NFT_LOG" 2>/dev/null)"
+fi
 
 # Some images ship no `config opennds` section at all. The script has to create
 # a named one, otherwise every option below fails with "uci: Invalid argument"

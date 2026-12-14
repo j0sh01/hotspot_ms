@@ -60,6 +60,7 @@ self-check summary:
   Wi-Fi AP up                : yes
   openNDS answering          : yes
   agent running              : yes
+  tethering guard active     : yes
   portal reachable           : yes
 ```
 
@@ -105,7 +106,8 @@ The **Dry Run Command** button on the form produces the same thing.
    an IPv4 address for `fasremoteip` (and the script stops if it cannot), the
    walled garden is that IP plus the payment-provider hosts built server-side.
 8. Writes `/etc/hotspot.conf` (mode 0600), installs the agent and its init
-   script, then runs the self-checks and reports the result. A failed Wi-Fi or
+   script, installs the tethering guard and registers it as a `script` firewall
+   include, then runs the self-checks and reports the result. A failed Wi-Fi or
    openNDS check prints the radio/hostapd or openNDS log lines that explain it.
    The agent also restarts openNDS when it stops answering (at most once every
    five minutes), which covers a boot where openNDS starts before the bridge.
@@ -114,6 +116,22 @@ Re-running the script is safe: it is idempotent and issues the same UCI commands
 every time. The network reload is always detached and logged to
 `/var/log/hotspot_network_reload.log`, so an SSH session over the WAN is never
 cut.
+
+## Tethering isolation
+
+A logged-in guest must not be able to share its session. The script installs
+`/usr/sbin/hotspot-tether-guard` and registers it as a `script` firewall
+include, so fw4 runs it on every reload and at boot. It drops traffic arriving
+on the guest bridge with a relayed TTL (0-63 and 65-127, i.e. anything that is
+not a direct client's initial 64 or 128). A device behind the guest's own phone
+hotspot therefore reaches the phone but never the internet. The guard is
+skipped in `One-armed (bench)` mode, where guests share the uplink wire.
+
+Verify on the router:
+
+```sh
+nft list chain inet hotspot_guard forward
+```
 
 ## Remote access over WireGuard (optional)
 
@@ -222,5 +240,7 @@ before calling the feature done:
 - [ ] Second run succeeds and produces the same UCI configuration.
 - [ ] `psk2` AP joins with the configured key; `none` joins without one.
 - [ ] Voucher login works end to end (openNDS redirect → portal → internet).
+- [ ] Tethering is blocked: log in on a phone, enable its hotspot, connect a
+      second device - the second device reaches the phone but not the internet.
 - [ ] `Check Router` shows `Online` with a fresh heartbeat and the agent version.
 - [ ] Reboot the router: the portal comes back without re-provisioning.

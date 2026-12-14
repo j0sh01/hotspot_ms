@@ -249,54 +249,44 @@ Expected success path:
 3. Acknowledge call succeeds.
 4. Next `pull_disconnect_actions` returns `actions: []`.
 
-## 12) OpenWrt Hardening Bundle
+## 12) Anti-tethering (installed by provisioning)
 
-Generate a router-side hardening script from the `Nas Device` form or use the helper script directly.
-
-The generated bundle writes a standalone nftables ruleset to:
+A guest with a valid session can switch on the phone's own hotspot and relay
+internet to other people. openNDS never sees those extra devices: the router
+still sees only the authorized device's MAC and IP. The setup script therefore
+installs a small nftables guard:
 
 ```text
-/usr/share/nftables.d/table-pre/99-hotspot-hardening.nft
+/usr/sbin/hotspot-tether-guard      # the guard itself
+/etc/config/firewall                # include: type script, runs it on reload
 ```
 
-It also enables wireless client isolation across all `wifi-iface` sections.
+A device on the guest LAN is one hop from the router, so its packets arrive
+with an initial TTL (64 from Linux, Android, iOS and macOS, 128 from Windows).
+A relayed packet has already been routed once by the sharing phone, so it
+arrives as 63 or 127. The guard keeps 64 and >= 128 and drops the rest from the
+guest bridge; the IPv6 hop limit gets the same rule.
 
-Apply on the router:
+Check it on the router:
 
 ```sh
-chmod +x /root/openwrt_hotspot_hardening.sh
-HOTSPOT_IFACE=br-lan CONN_LIMIT=150 TTL_VALUE=64 \
-  /root/openwrt_hotspot_hardening.sh /usr/share/nftables.d/table-pre/99-hotspot-hardening.nft
-/etc/init.d/firewall restart
+nft list chain inet hotspot_guard forward
 ```
 
-## 13) Advanced Anti-Tethering & TTL Blocking
+It is applied at the end of provisioning and re-applied by fw4 on every reload
+and boot, so there is no manual step. Re-run the provisioning command on a
+router that was set up before this existed.
 
-To prevent users from sharing their internet connection via mobile hotspots (Tethering), use the `trian_professional` logic. This drops packets that have been routed once (TTL 63).
-
-### TTL Blocking (Mangle)
-Add these rules to your `inet fw4` table to drop tethered traffic:
-
-```sh
-# Drop packets coming from LAN with TTL 63 (detected tethering)
-nft add rule inet fw4 trian_professional iifname "eth1" ip ttl 63 counter drop
-nft add rule inet fw4 trian_professional iifname "eth1" ip6 hoplimit 63 counter drop
-```
-
-### Proxy & VPN Port Blocking
-Block common ports used by "NetShare" or "PDANet" apps to bypass captive portals:
-
-```sh
-# Block common proxy/VPN ports
-nft add rule inet fw4 trian_professional tcp dport { 1080, 3128, 7777, 8080, 8243, 10808 } counter drop
-nft add rule inet fw4 trian_professional udp dport { 1080, 3128, 7777, 8080, 8243, 10808 } counter drop
-```
+Limitations: TTL inspection, not deep packet inspection - a sharing device that
+rewrites TTL is not detected. The guard is off in `One-armed (bench)` mode
+because guests share the uplink wire there and the rule would drop the uplink's
+returning traffic.
 
 ## 14) Troubleshooting & Verification
 
 ### Router Side (OpenWrt)
 - **Check active clients**: `ndsctl status | grep "Current clients"`
-- **Verify TTL drops**: `nft list chain inet fw4 trian_professional`
+- **Verify TTL drops**: `nft list chain inet hotspot_guard forward`
 - **Monitor NDS logs**: `logread -f | grep -i "nds"`
 - **Test server reachability**: `wget -qO- http://hotspot.uniquemindpro.xyz/hotspot/login | head -n 5`
 - **ARP check**: `cat /proc/net/arp` (Look for `0x2` flags for truly active devices)

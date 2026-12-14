@@ -253,6 +253,22 @@ def test_agent_is_embedded():
     assert "etc/init.d/hotspot_agent" in script or '"$INITD/hotspot_agent"' in script
 
 
+def test_tether_guard_is_embedded():
+    guard = (APP_ROOT / "hotspot_ms" / "scripts" / "tether_guard.sh").read_text(encoding="utf-8")
+    script = _render()
+    marker = [line for line in guard.splitlines() if "GUARD_TABLE=" in line][0]
+    assert marker in script
+    assert "__TETHER_GUARD_BODY__" not in script
+    assert 'TETHER_GUARD_ENABLED="1"' in script
+    assert 'uci set firewall.hotspot_guard.type=' in script
+    assert 'uci set firewall.hotspot_guard.path="$GUARD_PATH"' in script
+
+
+def test_tether_guard_is_off_for_one_armed():
+    script = _render(lan_mode="One-armed (bench)")
+    assert 'TETHER_GUARD_ENABLED="0"' in script
+
+
 def test_rollback_is_installed():
     script = _render()
     assert "hotspot-rollback" in script
