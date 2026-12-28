@@ -277,6 +277,25 @@ It is applied at the end of provisioning and re-applied by fw4 on every reload
 and boot, so there is no manual step. Re-run the provisioning command on a
 router that was set up before this existed.
 
+The include carries `fw4_compatible 1`: fw4 ignores a `script` include without
+that option (it logs "is not marked as compatible with fw4, ignoring section"
+and never runs the file), which would leave the guard alive only until the next
+reboot. An older install needs the provisioning command re-run to pick it up.
+
+If tethering still works, the order to check is:
+
+```sh
+nft list chain inet hotspot_guard forward   # table + rules present?
+uci show firewall.hotspot_guard             # fw4_compatible='1'?
+logread | grep hotspot-tether-guard         # did the guard apply?
+# while the tethered device loads a page:
+tcpdump -ni br-lan -vv 'ip and tcp[tcpflags] & tcp-syn != 0'
+```
+
+A TTL of 63/127 in the last command is traffic the guard must drop. Traffic
+that never appears on `br-lan` at all is not being relayed through the router
+(the phone is sharing its own mobile data), and no router rule can affect it.
+
 Limitations: TTL inspection, not deep packet inspection - a sharing device that
 rewrites TTL is not detected. The guard is off in `One-armed (bench)` mode
 because guests share the uplink wire there and the rule would drop the uplink's

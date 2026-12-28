@@ -127,11 +127,28 @@ not a direct client's initial 64 or 128). A device behind the guest's own phone
 hotspot therefore reaches the phone but never the internet. The guard is
 skipped in `One-armed (bench)` mode, where guests share the uplink wire.
 
+The include sets `fw4_compatible 1`. Without it fw4 ignores the section ("is not
+marked as compatible with fw4, ignoring section") and never runs the guard, so
+the rules only survive until the next reboot. A router provisioned before this
+option existed has to run the provisioning command again.
+
 Verify on the router:
 
 ```sh
 nft list chain inet hotspot_guard forward
+uci show firewall.hotspot_guard         # fw4_compatible must be '1'
 ```
+
+If a tethered device still gets internet, watch what actually arrives while it
+loads a page:
+
+```sh
+tcpdump -ni br-lan -vv 'ip and tcp[tcpflags] & tcp-syn != 0'
+```
+
+A TTL of 63 or 127 is relayed traffic and must be dropped. If nothing from the
+tethered device shows up on `br-lan`, the phone is sharing its own mobile data
+and the traffic never reaches this router, so no rule here can block it.
 
 ## Remote access over WireGuard (optional)
 

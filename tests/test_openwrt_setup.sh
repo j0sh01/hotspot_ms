@@ -395,6 +395,9 @@ assert_uci "gateway interface is the bridge" "uci set opennds.@opennds[0].gatewa
 # others from its own hotspot. It is a firewall include so fw4 re-applies it.
 assert_uci "tethering guard is a firewall include" "uci set firewall.hotspot_guard=include"
 assert_uci "tethering guard include is a script" "uci set firewall.hotspot_guard.type=script"
+# fw4 ignores a script include without this option, so the guard would be gone
+# after the first reboot even though provisioning applied it once by hand.
+assert_uci "tethering guard include is fw4 compatible" "uci set firewall.hotspot_guard.fw4_compatible=1"
 assert_uci "tethering guard include has a path" "uci set firewall.hotspot_guard.path=$GUARD_PATH"
 if [ -f "$GUARD_PATH" ] && grep -q "hotspot_guard" "$GUARD_PATH"; then
     pass "tethering guard script is installed"
